@@ -123,7 +123,59 @@ quality_restore() {
   QUALITY_ASIDE_DIR=""
 }
 quality_go_profiles_aside() {
-  quality_aside coverage.out target/coverage/coverage.out
+  local m nested=()
+  while IFS= read -r m; do
+    [ -n "$m" ] && nested+=("$m/target/coverage/go/coverage.out")
+  done < <(quality_go_nested_modules)
+  quality_aside coverage.out target/coverage/coverage.out ${nested[@]+"${nested[@]}"}
+}
+
+# quality_go_nested_modules: the directories of the Go modules nested inside
+# this one (a tracked go.mod below the module root), one per line, relative to
+# the root. The scored source list (quality_go_sources) takes every tracked .go
+# file, so a nested module's files are scored too, yet the module's own go test
+# never reaches them: `./...` stops at a nested go.mod and -coverpkg cannot name
+# a package of another module. quality_go_coverage runs each nested module's
+# tests so its files are scored on their own coverage, not as uncovered.
+# Excluded like the sources: vendor/, test/ (not scored), testdata/.
+# crapper reads a nested profile at <dir>/target/coverage/go/coverage.out only
+# one or two levels down, so a deeper module is reported and skipped.
+# GO_TEST_NESTED=off turns the nested runs off.
+quality_go_nested_modules() {
+  [ "${GO_TEST_NESTED:-on}" = "off" ] && return 0
+  local f dir
+  while IFS= read -r f; do
+    dir=$(dirname "$f")
+    case "$dir" in
+      .|vendor|vendor/*|*/vendor/*|test|test/*|testdata|testdata/*|*/testdata/*) continue ;;
+      */*/*)
+        echo "quality: nested Go module $dir is more than two levels down; crapper does not read its coverage, so it is scored as uncovered" >&2
+        continue ;;
+    esac
+    printf '%s\n' "$dir"
+  done < <(git -c core.quotePath=false ls-files -- 'go.mod' '*/go.mod')
+}
+
+# quality_go_nested_mod <dir>: the -mod value for a nested module's go test.
+# A committed vendor/ (vendor/modules.txt tracked) means vendor; otherwise mod,
+# because an untracked vendor/ left by a local build can be stale and would
+# fail the build as inconsistent vendoring.
+quality_go_nested_mod() {
+  if git ls-files --error-unmatch -- "$1/vendor/modules.txt" >/dev/null 2>&1; then
+    echo vendor
+  else
+    echo mod
+  fi
+}
+
+# quality_go_fold <raw> <out>: fold a -coverpkg profile to one row per block,
+# counts summed (see quality_go_coverage).
+quality_go_fold() {
+  awk 'NR == 1 { print; next }
+       { key = $1 " " $2
+         if (!(key in count)) order[++n] = key
+         count[key] += $3 }
+       END { for (i = 1; i <= n; i++) print order[i], count[order[i]] }' "$1" > "$2"
 }
 # quality_lcov_aside: every LCOV report crapper would read besides the one
 # the atom writes (target/coverage/<language>/lcov.info is rewritten).
@@ -142,6 +194,14 @@ quality_lcov_aside() {
 # -coverpkg every test package writes a row for every instrumented block, and
 # crapper reads each row as a separate block, so the rows are folded into one
 # per block with the counts summed before either tool reads the profile.
+#
+# Each nested module (quality_go_nested_modules) then runs its own tests,
+# `go test ./...` inside that module with -coverpkg=./... and GO_TEST_TAGS, and
+# writes <dir>/target/coverage/go/coverage.out, which crapper merges and maps
+# to files through that module's go.mod. The nested runs use GOWORK=off (a
+# workspace lists the root's modules, not necessarily the nested one) and the
+# -mod quality_go_nested_mod picks. A failing nested test fails the run, as the
+# root's does.
 quality_go_coverage() {
   local out=target/coverage/go/coverage.out raw
   mkdir -p "$(dirname "$out")"
@@ -151,12 +211,26 @@ quality_go_coverage() {
   [ -n "${GO_COVERPKG:-}" ] && cmd+=("-coverpkg=$GO_COVERPKG")
   cmd+=("$GO_TEST_PATHS")
   "${cmd[@]}"
-  awk 'NR == 1 { print; next }
-       { key = $1 " " $2
-         if (!(key in count)) order[++n] = key
-         count[key] += $3 }
-       END { for (i = 1; i <= n; i++) print order[i], count[order[i]] }' "$raw" > "$out"
+  quality_go_fold "$raw" "$out"
   rm -f "$raw"
+
+  local m mod nraw
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    mod=$(quality_go_nested_mod "$m")
+    nraw="target/coverage/go/coverage.out.raw"
+    mkdir -p "$m/target/coverage/go"
+    echo "quality: coverage for nested module $m"
+    (
+      cd "$m" || exit 1
+      ncmd=(go test "-mod=$mod" -count=1 -covermode=atomic -coverpkg=./... "-coverprofile=$nraw")
+      [ -n "${GO_TEST_TAGS:-}" ] && ncmd+=("-tags=$GO_TEST_TAGS")
+      ncmd+=(./...)
+      GOWORK=off "${ncmd[@]}"
+    )
+    quality_go_fold "$m/$nraw" "$m/target/coverage/go/coverage.out"
+    rm -f "$m/$nraw"
+  done < <(quality_go_nested_modules)
 }
 
 # quality_py_coverage: run py:test's suite (PY_RUNNER, PY_TEST_PATHS from
@@ -207,8 +281,22 @@ quality_node_coverage() {
 # that exists, else the whole GO_TEST_PATHS suite, so a mutant is never judged
 # by a package that holds no test for it.
 quality_go_test_command() {
-  local dir targets=()
+  local dir targets=() m rel ncmd
   dir=$(dirname "$1")
+  # A file in a nested module is judged by that module's own tests, run from
+  # its directory: from the root, `go test ./<dir>` fails to build ("main module
+  # does not contain package"), and mutator counts a failing run as a killed
+  # mutant, so every mutant would pass as killed.
+  while IFS= read -r m; do
+    case "$dir/" in
+      "$m"/*)
+        rel=${dir#"$m"}
+        ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$(quality_go_nested_mod "$m")") -count=1"
+        [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
+        printf '%s\n' "$ncmd $(printf '%q' "./${rel#/}")"
+        return 0 ;;
+    esac
+  done < <(quality_go_nested_modules)
   ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
   [ -d "test/$dir" ] && targets+=("./test/$dir/...")
   [ "${#targets[@]}" -eq 0 ] && targets=("$GO_TEST_PATHS")
