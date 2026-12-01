@@ -165,8 +165,12 @@ before changing any of these; the mechanism is in the code, the history in
   `lib/quality-tools` (neither project publishes releases). Each reads coverage
   its own atom writes from the language's test run: Go from go:test's run with
   the -coverpkg rows folded per block (crapper's default `go test ./...` builds
-  without the test tags, and an unfolded -coverpkg profile undercounts), Python
-  from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
+  without the test tags, and an unfolded -coverpkg profile undercounts), plus
+  each nested Go module's own `go test ./...` (a tracked go.mod one or two
+  levels down, outside vendor/, test/, testdata/), because its files are scored
+  but the root's run cannot reach them; go:mutate judges those files with the
+  nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
+  Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
   they take only the files added or modified since the base ref, which needs a
