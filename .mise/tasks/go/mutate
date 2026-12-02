@@ -7,7 +7,8 @@
 #USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate (default: the pull request's added or modified files)"
 
 # Each mutant is judged by the tests of its own package plus the mirrored
-# package under test/ (lib/quality-tools quality_go_test_command), with
+# package under test/, else every test directory a ...-pattern expands to
+# (lib/quality-tools quality_go_test_command, quality_go_expand_tests), with
 # coverage from go:test's run so uncovered lines are reported, not mutated.
 # A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
 # atom. Outside a pull request, with no files named, there is nothing to
