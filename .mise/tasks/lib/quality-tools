@@ -113,11 +113,17 @@ quality_restore() {
   rm -rf "$QUALITY_ASIDE_DIR"
   QUALITY_ASIDE_DIR=""
 }
+# quality_go_profiles_aside: set aside the root profile and every nested
+# module's profile, matched by the same globs crapper's _merge_go reads
+# (*/target/coverage/go/coverage.out, one or two levels down) rather than
+# quality_go_nested_modules, so a stale nested profile is set aside even when
+# GO_TEST_NESTED=off leaves that list empty and no nested run overwrites it.
 quality_go_profiles_aside() {
-  local m nested=()
-  while IFS= read -r m; do
-    [ -n "$m" ] && nested+=("$m/target/coverage/go/coverage.out")
-  done < <(quality_go_nested_modules)
+  local restore_nullglob nested
+  restore_nullglob=$(shopt -p nullglob)
+  shopt -s nullglob
+  nested=(*/target/coverage/go/coverage.out */*/target/coverage/go/coverage.out)
+  eval "$restore_nullglob"
   quality_aside coverage.out target/coverage/coverage.out ${nested[@]+"${nested[@]}"}
 }
 
@@ -138,7 +144,7 @@ quality_go_nested_modules() {
   while IFS= read -r f; do
     dir=$(dirname "$f")
     case "$dir" in
-      .|vendor|vendor/*|*/vendor/*|test|test/*|testdata|testdata/*|*/testdata/*) continue ;;
+      .|vendor|vendor/*|*/vendor|*/vendor/*|test|test/*|testdata|testdata/*|*/testdata|*/testdata/*) continue ;;
       */*/*)
         echo "quality: nested Go module $dir is more than two levels down; crapper does not read its coverage, so it is scored as uncovered" >&2
         continue ;;
@@ -270,30 +276,43 @@ quality_node_coverage() {
 # quality_go_test_command <file>: the test command mutator runs for one Go
 # source file -- its own package plus the mirrored package under test/ when
 # that exists, else the whole GO_TEST_PATHS suite, so a mutant is never judged
-# by a package that holds no test for it.
+# by a package that holds no test for it. A file inside a nested module gets
+# the same selection scoped to that module, run from its directory.
 quality_go_test_command() {
-  local dir targets=() m rel ncmd
+  local dir targets=() m rel ncmd t
   dir=$(dirname "$1")
   # A file in a nested module is judged by that module's own tests, run from
   # its directory: from the root, `go test ./<dir>` fails to build ("main module
   # does not contain package"), and mutator counts a failing run as a killed
-  # mutant, so every mutant would pass as killed.
+  # mutant, so every mutant would pass as killed. The list is reverse-sorted so
+  # a child module (e.g. a/x) is tried, and matches, before its ancestor (a):
+  # with both go.mod tracked, a file under a/x must never run as part of a's
+  # module. Inside the matched module the target follows the same selection as
+  # the root: its own package, else the mirrored test/<rel>/..., else the
+  # whole module.
   while IFS= read -r m; do
     case "$dir/" in
       "$m"/*)
         rel=${dir#"$m"}
+        rel=${rel#/}
         ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$(quality_go_nested_mod "$m")") -count=1"
         [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
-        printf '%s\n' "$ncmd $(printf '%q' "./${rel#/}")"
+        ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$rel")
+        [ -d "$m/test/$rel" ] && targets+=("./test/$rel/...")
+        [ "${#targets[@]}" -eq 0 ] && targets=("./...")
+        for t in "${targets[@]}"; do
+          ncmd="$ncmd $(printf '%q' "$t")"
+        done
+        printf '%s\n' "$ncmd"
         return 0 ;;
     esac
-  done < <(quality_go_nested_modules)
+  done < <(quality_go_nested_modules | sort -r)
   ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
   [ -d "test/$dir" ] && targets+=("./test/$dir/...")
   [ "${#targets[@]}" -eq 0 ] && targets=("$GO_TEST_PATHS")
   # mutator hands this string to a shell, so every word is shell-quoted: a
   # space-separated GO_TEST_TAGS must stay one -tags argument.
-  local test_cmd t
+  local test_cmd
   test_cmd="go test $(printf '%q' "-mod=$GO_TEST_MOD") -count=1"
   [ -n "${GO_TEST_TAGS:-}" ] && test_cmd="$test_cmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
   for t in "${targets[@]}"; do
