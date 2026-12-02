@@ -118,12 +118,21 @@ quality_restore() {
 # (*/target/coverage/go/coverage.out, one or two levels down) rather than
 # quality_go_nested_modules, so a stale nested profile is set aside even when
 # GO_TEST_NESTED=off leaves that list empty and no nested run overwrites it.
+# dotglob stays on for the same match: crapper's Path.glob reads a dot-prefixed
+# module directory like any other, where bash's default glob would skip it,
+# and a tracked go.mod under one still passes quality_go_nested_modules'
+# git ls-files pathspec.
 quality_go_profiles_aside() {
-  local restore_nullglob nested
-  restore_nullglob=$(shopt -p nullglob)
-  shopt -s nullglob
+  local restore_nullglob restore_dotglob nested
+  # shopt -p prints the option's current state either way but, queried this
+  # way, exits 1 when the option is unset (the default for both here), which
+  # would otherwise trip set -e in every caller before coverage ever runs.
+  restore_nullglob=$(shopt -p nullglob) || true
+  restore_dotglob=$(shopt -p dotglob) || true
+  shopt -s nullglob dotglob
   nested=(*/target/coverage/go/coverage.out */*/target/coverage/go/coverage.out)
   eval "$restore_nullglob"
+  eval "$restore_dotglob"
   quality_aside coverage.out target/coverage/coverage.out ${nested[@]+"${nested[@]}"}
 }
 
