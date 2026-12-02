@@ -291,14 +291,52 @@ quality_node_coverage() {
   return 0
 }
 
+# quality_go_expand_tests <dir> <mod> <pattern>: the package directories
+# matching <pattern> that hold a test file (TestGoFiles or XTestGoFiles),
+# listed from <dir> with GOWORK=off, -mod=<mod> and GO_TEST_TAGS, printed one
+# per line as ./-relative paths. mutator's worker (QUALITY_MUTATOR_REF,
+# src/mutator/workers.py) gives the mutated file's own path a real directory
+# and symlinks every sibling, so a dir-walking pattern like ./... silently
+# matches no test files there (go test exits 0 on "no test files", which
+# mutator reads as a killed mutant); a worker still runs a test through an
+# explicit directory argument, because that one path is followed rather than
+# walked. A go list failure returns 1 rather than leaving the pattern for the
+# caller to pass through unexpanded.
+quality_go_expand_tests() {
+  local dir=$1 mod=$2 pattern=$3 base out line rel
+  base=$(cd "$dir" && pwd -P) || return 1
+  local cmd=(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' "-mod=$mod")
+  [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
+  cmd+=("$pattern")
+  out=$(cd "$dir" && GOWORK=off "${cmd[@]}") || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    rel=${line#"$base"/}
+    [ "$rel" = "$line" ] && rel=.
+    printf './%s\n' "$rel"
+  done <<< "$out"
+}
+
 # quality_go_test_command <file>: the test command mutator runs for one Go
 # source file -- its own package plus the mirrored package under test/ when
 # that exists, else the whole GO_TEST_PATHS suite, so a mutant is never judged
 # by a package that holds no test for it. A file inside a nested module gets
-# the same selection scoped to that module, run from its directory.
+# the same selection scoped to that module, run from its directory. Either
+# fallback expands a ...-pattern through quality_go_expand_tests instead of
+# handing mutator's worker a pattern it cannot walk through a symlink; a
+# pattern that expands to many directories makes a longer command line, which
+# is still one argv element under the shell mutator invokes it through (well
+# inside the kernel's ARG_MAX on Linux and macOS for any module this scores).
 quality_go_test_command() {
-  local dir targets=() m rel ncmd t
+  local dir targets=() m rel ncmd t mod expanded
   dir=$(dirname "$1")
+  # go:mutate's file arguments are not normalized, so a leading ./ (or several)
+  # is stripped before matching: quality_go_nested_modules and the mirrored
+  # test/<dir> check both compare against a git-relative path, which never
+  # carries one.
+  while [ "$dir" != "${dir#./}" ]; do
+    dir=${dir#./}
+  done
   # A file in a nested module is judged by that module's own tests, run from
   # its directory: from the root, `go test ./<dir>` fails to build ("main module
   # does not contain package"), and mutator counts a failing run as a killed
@@ -307,17 +345,27 @@ quality_go_test_command() {
   # with both go.mod tracked, a file under a/x must never run as part of a's
   # module. Inside the matched module the target follows the same selection as
   # the root: its own package, else the mirrored test/<rel>/..., else the
-  # whole module.
+  # whole module's test directories.
   while IFS= read -r m; do
     case "$dir/" in
       "$m"/*)
         rel=${dir#"$m"}
         rel=${rel#/}
-        ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$(quality_go_nested_mod "$m")") -count=1"
+        mod=$(quality_go_nested_mod "$m")
+        ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$mod") -count=1"
         [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
         ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$rel")
         [ -d "$m/test/$rel" ] && targets+=("./test/$rel/...")
-        [ "${#targets[@]}" -eq 0 ] && targets=("./...")
+        if [ "${#targets[@]}" -eq 0 ]; then
+          expanded=$(quality_go_expand_tests "$m" "$mod" "./...") || {
+            echo "quality: go list ./... failed in nested module $m" >&2
+            return 1
+          }
+          while IFS= read -r t; do
+            [ -n "$t" ] && targets+=("$t")
+          done <<< "$expanded"
+          [ "${#targets[@]}" -eq 0 ] && targets=("./...")
+        fi
         for t in "${targets[@]}"; do
           ncmd="$ncmd $(printf '%q' "$t")"
         done
@@ -327,7 +375,27 @@ quality_go_test_command() {
   done < <(quality_go_nested_modules | sort -r)
   ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
   [ -d "test/$dir" ] && targets+=("./test/$dir/...")
-  [ "${#targets[@]}" -eq 0 ] && targets=("$GO_TEST_PATHS")
+  if [ "${#targets[@]}" -eq 0 ]; then
+    # Each word of GO_TEST_PATHS may be a plain path or a ...-pattern; only a
+    # pattern needs expanding.
+    local w words=()
+    read -ra words <<< "$GO_TEST_PATHS"
+    for w in "${words[@]}"; do
+      case "$w" in
+        *...*)
+          expanded=$(quality_go_expand_tests . "$GO_TEST_MOD" "$w") || {
+            echo "quality: go list $w failed" >&2
+            return 1
+          }
+          while IFS= read -r t; do
+            [ -n "$t" ] && targets+=("$t")
+          done <<< "$expanded"
+          ;;
+        *) targets+=("$w") ;;
+      esac
+    done
+    [ "${#targets[@]}" -eq 0 ] && targets=("$GO_TEST_PATHS")
+  fi
   # mutator hands this string to a shell, so every word is shell-quoted: a
   # space-separated GO_TEST_TAGS must stay one -tags argument.
   local test_cmd
