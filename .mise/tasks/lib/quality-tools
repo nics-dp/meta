@@ -12,15 +12,24 @@ QUALITY_CRAPPER_REF="c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" # renovate: https
 QUALITY_MUTATOR_REF="0136cf555797f1c9552388c40207eb2f13af9535" # renovate: https://github.com/unclebob/mutator branch=main
 QUALITY_PYTHON="3.13"
 
+# crapper imports `download` from tree-sitter-language-pack, and no pin above
+# bounds that package. 2.0.0 has no `download`, so an unconstrained resolution
+# picks it and every run that parses a source file ends in an ImportError.
+# Both environments carry this cap instead; re-check it when a pin above moves
+# and lift it once the pinned crapper and mutator import against 2.x.
+QUALITY_TREE_SITTER="tree-sitter-language-pack<2"
+
 quality_crapper() {
   uvx --quiet --python "$QUALITY_PYTHON" \
     --from "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REF}" \
+    --with "$QUALITY_TREE_SITTER" \
     crapper "$@"
 }
 
 quality_mutator() {
   uvx --quiet --python "$QUALITY_PYTHON" \
     --with "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REF}" \
+    --with "$QUALITY_TREE_SITTER" \
     --from "git+https://github.com/unclebob/mutator@${QUALITY_MUTATOR_REF}" \
     mutator "$@"
 }
