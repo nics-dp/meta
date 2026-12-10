@@ -298,7 +298,7 @@ quality_node_coverage() {
 # src/mutator/workers.py) gives the mutated file's own path a real directory
 # and symlinks every sibling, so a dir-walking pattern like ./... silently
 # matches no test files there (go test exits 0 on "no test files", which
-# mutator reads as a killed mutant); a worker still runs a test through an
+# mutator reads as a survived mutant); a worker still runs a test through an
 # explicit directory argument, because that one path is followed rather than
 # walked. A go list failure returns 1 rather than leaving the pattern for the
 # caller to pass through unexpanded.

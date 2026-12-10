@@ -70,7 +70,8 @@ for f in "${files[@]}"; do
     skipped=$((skipped + 1))
     continue
   fi
-  quality_mutate_file "$f" "$(quality_go_test_command "$f")" "$report"
+  test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
+  quality_mutate_file "$f" "$test_cmd" "$report"
 done
 
 quality_summary "Mutation testing" "$report"
