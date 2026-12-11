@@ -56,7 +56,7 @@ if [ ! -f "cmd/$usage_name/main.go" ]; then
 fi
 
 # Module mode from lib/go-workspace (readonly in workspace mode, else vendor
-# when a vendor/ tree exists, else mod), so the "any Go repo" claim below
+# when the module root has a vendor/ tree, else mod), so the "any Go repo" claim below
 # holds for vendored, non-vendored and workspace builds alike.
 # shellcheck source=../lib/go-workspace
 source "$(dirname "$0")/../lib/go-workspace"
