@@ -7,6 +7,11 @@
 # function names, so its environment carries crapper at the same pin.
 #
 # Callers declare uv in their own `#MISE tools=` header.
+#
+# An exported CDPATH would make a relative cd here print its target (breaking
+# every $(cd ... && pwd -P)) or land in another tree, and would reach the test
+# commands mutator runs; the atoms that source this file do without it.
+unset CDPATH
 
 QUALITY_CRAPPER_REF="c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" # renovate: https://github.com/unclebob/crapper branch=master
 QUALITY_MUTATOR_REF="0136cf555797f1c9552388c40207eb2f13af9535" # renovate: https://github.com/unclebob/mutator branch=main
@@ -172,7 +177,7 @@ quality_go_nested_modules() {
   [ "${GO_TEST_NESTED:-on}" = "off" ] && return 0
   local f dir
   while IFS= read -r f; do
-    dir=$(dirname "$f")
+    dir=$(dirname -- "$f")
     case "$dir" in
       .|vendor|vendor/*|*/vendor|*/vendor/*|test|test/*|testdata|testdata/*|*/testdata|*/testdata/*) continue ;;
       */*/*)
@@ -367,7 +372,7 @@ quality_go_test_command() {
         mod=$(quality_go_nested_mod "$m")
         ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$mod") -count=1"
         [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
-        ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$rel")
+        ls -- "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$rel")
         [ -d "$m/test/$rel" ] && targets+=("./test/$rel/...")
         if [ "${#targets[@]}" -eq 0 ]; then
           expanded=$(quality_go_expand_tests "$m" "$mod" "./...") || {
@@ -386,7 +391,7 @@ quality_go_test_command() {
         return 0 ;;
     esac
   done < <(quality_go_nested_modules | sort -r)
-  ls "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
+  ls -- "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
   [ -d "test/$dir" ] && targets+=("./test/$dir/...")
   if [ "${#targets[@]}" -eq 0 ]; then
     # Each word of GO_TEST_PATHS may be a plain path or a ...-pattern; only a
