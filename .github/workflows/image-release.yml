@@ -161,7 +161,7 @@ on:
         required: false
         type: string
         default: ""
-        description: "Path (relative to the caller repository workspace) of the Dockerfile. With external_repo: copied into external_path/Dockerfile, overriding any Dockerfile the external repo ships with, and required. Without external_repo: the Dockerfile to build instead of ${context}/Dockerfile (e.g. a monorepo building backend/Dockerfile from the repo-root context); empty keeps ${context}/Dockerfile. Must be a regular file (symlinks are rejected)."
+        description: "Path (relative to the caller repository workspace) of the Dockerfile. With external_repo: copied into external_path/Dockerfile, overriding any Dockerfile the external repo ships with, and required. Without external_repo: the Dockerfile to build instead of ${context}/Dockerfile (e.g. a monorepo building backend/Dockerfile from the repo-root context); empty keeps ${context}/Dockerfile. Must be a regular file inside the workspace (a symlink, or a symlinked parent directory leading outside, is rejected)."
       external_repo_allowlist:
         required: false
         type: string
@@ -366,15 +366,19 @@ jobs:
           # warning so callers don't assume it was silently honored.
           echo "::warning::external_ref ('$(esc "$EXTERNAL_REF")') was set without external_repo and will be ignored"
 
-      # Without external_repo, dockerfile_path names the Dockerfile to build in
-      # place of ${context}/Dockerfile. Same path rules as the external_repo
-      # overlay below: relative, no '..' component, no glob metacharacters, a
-      # regular file that exists in the caller's workspace.
-      - name: Validate in-repo dockerfile_path
-        if: inputs.external_repo == '' && inputs.dockerfile_path != ''
+      # dockerfile_path rules for both modes: relative, no '..' component, no
+      # glob metacharacters, a regular file whose real path (every symlink
+      # resolved) stays inside the caller's workspace. Without external_repo it
+      # is the Dockerfile to build in place of ${context}/Dockerfile; with
+      # external_repo it is the overlay, and "Validate external_repo inputs"
+      # adds the rules that only apply there.
+      - name: Validate dockerfile_path
+        if: inputs.dockerfile_path != ''
         env:
           DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
         run: |
+          # Escape a value before interpolating it into a ::error:: workflow
+          # command, matching the GitHub Actions toolkit escapeData.
           esc() {
             local s=$1
             s=${s//'%'/'%25'}
@@ -403,6 +407,14 @@ jobs:
             exit 1
           elif [[ ! -f "$NORM_DOCKERFILE_PATH" ]]; then
             echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' not found in the caller repository workspace"
+            exit 1
+          fi
+          # -L checks only the last component: a symlinked parent directory
+          # could still point the build outside the workspace.
+          real=$(realpath -e -- "$NORM_DOCKERFILE_PATH")
+          ws=$(realpath -e -- "$GITHUB_WORKSPACE")
+          if [[ "$real" != "$ws"/* ]]; then
+            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' resolves outside the caller repository workspace"
             exit 1
           fi
 
@@ -511,23 +523,9 @@ jobs:
             echo "::warning::external_repo_allowlist is empty; external_repo ('$(esc "$EXTERNAL_REPO")') is unconstrained. Provide an allowlist and ensure callers never pass PR-event data to external_repo/external_ref."
           fi
 
+          # The path rules themselves run in "Validate dockerfile_path".
           if [[ -z "$NORM_DOCKERFILE_PATH" ]]; then
             echo "::error::dockerfile_path is required when external_repo is set"
-            fail=1
-          elif [[ "$NORM_DOCKERFILE_PATH" == /* ]]; then
-            echo "::error::dockerfile_path must be relative to the caller repository workspace, got '$(esc "$DOCKERFILE_PATH")'"
-            fail=1
-          elif has_dotdot "$NORM_DOCKERFILE_PATH"; then
-            echo "::error::dockerfile_path must not contain a '..' path component, got '$(esc "$DOCKERFILE_PATH")'"
-            fail=1
-          elif [[ "$NORM_DOCKERFILE_PATH" == *[*?\[]* ]]; then
-            echo "::error::dockerfile_path must not contain glob metacharacters (*, ?, [), got '$(esc "$DOCKERFILE_PATH")'"
-            fail=1
-          elif [[ -L "$NORM_DOCKERFILE_PATH" ]]; then
-            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' must be a regular file, not a symlink"
-            fail=1
-          elif [[ ! -f "$NORM_DOCKERFILE_PATH" ]]; then
-            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' not found in the caller repository workspace"
             fail=1
           fi
 
