@@ -9,8 +9,11 @@ the module root as --root, the file under the project directory and a test
 command that starts in the project directory; from the module root, none of
 that changes. A project directory more than two levels below the root stops
 the atom (mutator reads no coverage there), as does a file in a nested module
-that deep, while a deep nested module holding none of the files does not; a
-profile left at the module root is set aside while mutator runs and put back
+that deep, while a deep nested module holding none of the files does not.
+Named files reach mutator in plain form however they are spelled (x//y,
+../<project>/x, an absolute path), even with CDPATH exported; a file outside
+the project directory or in a missing directory stops the atom. A profile
+left at the module root is set aside while mutator runs and put back
 afterwards.
 """
 
@@ -172,6 +175,16 @@ class GoMutateRootTest(unittest.TestCase):
             with self.subTest(name=name):
                 _, args = self.run_atom(project, coverpkg, usage_files=name)
                 self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+
+    def test_file_names_survive_an_exported_cdpath(self):
+        project, coverpkg = self.project("backend")
+        _, args = self.run_atom(project, coverpkg, CDPATH=f".:{self.tmp}")
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+
+    def test_file_in_a_missing_directory_stops_the_atom(self):
+        project, coverpkg = self.project("backend")
+        result = self.run_atom(project, coverpkg, expect=2, usage_files="nodir/x.go")
+        self.assertIn("nodir/x.go: no such directory", result.stderr)
 
     def test_file_outside_the_project_stops_the_atom(self):
         project, coverpkg = self.project("backend")
