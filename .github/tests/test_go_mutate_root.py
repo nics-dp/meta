@@ -8,8 +8,10 @@ project directory below the module's go.mod (a monorepo), mutator must get
 the module root as --root, the file under the project directory and a test
 command that starts in the project directory; from the module root, none of
 that changes. A project directory more than two levels below the root stops
-the atom (mutator reads no coverage there), and a profile left at the module
-root is set aside while mutator runs and put back afterwards.
+the atom (mutator reads no coverage there), as does a file in a nested module
+that deep, while a deep nested module holding none of the files does not; a
+profile left at the module root is set aside while mutator runs and put back
+afterwards.
 """
 
 import os
@@ -93,8 +95,8 @@ class GoMutateRootTest(unittest.TestCase):
             GOFLAGS="",
             GO_COVERPKG=coverpkg,
             usage_files="internal/calc/calc.go",
-            **extra,
         )
+        env.update(extra)
         result = subprocess.run(
             [BASH, str(ATOM)], cwd=cwd, env=env, capture_output=True, text=True
         )
@@ -140,6 +142,26 @@ class GoMutateRootTest(unittest.TestCase):
         self.run_atom(project, coverpkg, STUB_PROBE=str(stale), STUB_PROBE_LOG=str(probe_log))
         self.assertEqual(probe_log.read_text().strip(), "absent")
         self.assertTrue(stale.read_text().startswith("mode: set"), "profile must be put back")
+
+    def nested_module(self, project, rel):
+        d = project / rel
+        d.mkdir(parents=True)
+        (d / "go.mod").write_text("module ex.com/nested\n\ngo 1.21\n")
+        (d / "nested.go").write_text("package nested\n\n// N returns 1.\nfunc N() int { return 1 }\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+
+    def test_unrelated_deep_nested_module_does_not_stop_the_atom(self):
+        project, coverpkg = self.project("backend")
+        self.nested_module(project, "tools/gen")
+        cwd_seen, args = self.run_atom(project, coverpkg)
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+
+    def test_file_in_too_deep_nested_module_stops_the_atom(self):
+        project, coverpkg = self.project("backend")
+        self.nested_module(project, "a/b/c")
+        result = self.run_atom(project, coverpkg, expect=2, usage_files="a/b/c/nested.go")
+        self.assertIn("backend/a/b/c, more than two levels below", result.stderr)
+        self.assertFalse(self.log.exists(), "mutator must not run")
 
 
 if __name__ == "__main__":

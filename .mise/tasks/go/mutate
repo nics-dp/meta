@@ -23,8 +23,10 @@
 # directory, the test command starts with `cd <project directory>`, and the
 # coverage go:test writes there is one of the <dir>/target/coverage/go profiles
 # mutator reads from the root. mutator reads those only one or two levels below
-# the root, so a deeper project directory or nested module stops the atom
-# instead of passing with every site uncovered. The root's own profiles are set
+# the root, so a file whose profile would sit deeper (the project directory, or
+# the nested module holding the file) stops the atom instead of passing with
+# every site uncovered; a deep nested module no file is in does not. The root's
+# own profiles are set
 # aside with this directory's; another project's profile is not (its own atom
 # may be running), and mutator merges it into this run's coverage.
 
@@ -78,15 +80,36 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# strip_dot <path>: the path without leading ./ components.
+strip_dot() {
+  local rel=$1
+  while [ "$rel" != "${rel#./}" ]; do
+    rel=${rel#./}
+  done
+  printf '%s' "$rel"
+}
+
 if [ -n "$mutate_root" ]; then
-  while IFS= read -r d; do
-    p=$mutate_prefix${d:+/$d}
+  # A file's coverage lands in the profile of the nearest tracked go.mod
+  # holding it below this directory, else in this directory's own.
+  modules=$(git -c core.quotePath=false ls-files -- '*/go.mod')
+  for f in "${files[@]}"; do
+    rel=$(strip_dot "$f")
+    cov=""
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      d=$(dirname "$m")
+      case "$rel" in
+        "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
+      esac
+    done <<< "$modules"
+    p=$mutate_prefix${cov:+/$cov}
     case "$p" in
       */*/*)
-        echo "go:mutate: $p is more than two levels below the module root $mutate_root; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
+        echo "go:mutate: $f has its coverage in $p, more than two levels below the module root $mutate_root; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
         exit 2 ;;
     esac
-  done < <(echo; quality_go_nested_modules 2>/dev/null)
+  done
 fi
 
 report=$(mktemp)
@@ -109,10 +132,7 @@ for f in "${files[@]}"; do
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
   if [ -n "$mutate_root" ]; then
-    rel=$f
-    while [ "$rel" != "${rel#./}" ]; do
-      rel=${rel#./}
-    done
+    rel=$(strip_dot "$f")
     quality_mutate_file "$f" "cd $(printf '%q' "$mutate_prefix") && $test_cmd" "$report" \
       "$mutate_root" "$mutate_prefix/$rel"
   else
