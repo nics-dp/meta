@@ -99,8 +99,9 @@ on:
           caller that runs go-release more than once in one workflow, e.g. a
           monorepo releasing a service and a CLI from one tag: artifact names are
           unique per run and release assets per tag, so two unprefixed calls
-          collide. Empty or [A-Za-z0-9][A-Za-z0-9._-]* ending in "_" or "-"
-          (e.g. "dcf-platform-cli_"). Empty keeps the unprefixed names. An
+          collide. Empty or [A-Za-z0-9][A-Za-z0-9._-]* ending in "_" or "-",
+          without "binary-" or "prebuilt-" in it (e.g. "dcf-platform-cli_").
+          Empty keeps the unprefixed names. An
           image-release job consuming this call's binaries passes the same value
           as its prebuilt_artifact_prefix.
     secrets:
@@ -144,9 +145,11 @@ jobs:
         run: |
           # The prefix lands in artifact names, a download glob and a release
           # asset file name: keep it to a safe charset and end it in a separator
-          # so artifacts-comment can split it off.
-          if [[ ! "$ARTIFACT_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*[_-]$ ]]; then
-            printf '::error::artifact_prefix must match [A-Za-z0-9][A-Za-z0-9._-]* and end in "_" or "-", got %q\n' "$ARTIFACT_PREFIX" | tr -d '\r'
+          # so artifacts-comment can split it off. Without "binary-" or
+          # "prebuilt-" in it, another call's "<its prefix>binary-*" or
+          # "prebuilt-linux-*" download glob cannot match this call's artifacts.
+          if [[ ! "$ARTIFACT_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*[_-]$ || "$ARTIFACT_PREFIX" == *binary-* || "$ARTIFACT_PREFIX" == *prebuilt-* ]]; then
+            printf '::error::artifact_prefix must match [A-Za-z0-9][A-Za-z0-9._-]*, end in "_" or "-" and not contain "binary-" or "prebuilt-", got %q\n' "$ARTIFACT_PREFIX" | tr -d '\r'
             exit 1
           fi
 
