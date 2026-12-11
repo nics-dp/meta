@@ -1,0 +1,151 @@
+"""Run the release workflows' input-validation steps against edge cases.
+
+Run with: python3 .github/tests/test_release_inputs.py
+Each test pulls a step's `run:` script out of the workflow file, so the cases
+exercise the shell the runner executes: image-release's "Validate
+dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
+"Validate artifact_prefix". The dockerfile_path cases need GNU `realpath -e`
+(as on the ubuntu runners) and are skipped without it.
+"""
+
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
+
+
+def step_script(workflow, name):
+    lines = (WORKFLOWS / workflow).read_text().splitlines(keepends=True)
+    marker = f"      - name: {name}\n"
+    assert lines.count(marker) == 1, (workflow, name)
+    i = lines.index(marker) + 1
+    while lines[i] != "        run: |\n":
+        assert not lines[i].startswith("      - "), (workflow, name, "no run block")
+        i += 1
+    body = []
+    for line in lines[i + 1 :]:
+        if line.strip() and not line.startswith("          "):
+            break
+        body.append(line)
+    return textwrap.dedent("".join(body))
+
+
+def has_gnu_realpath():
+    result = subprocess.run(
+        ["realpath", "-e", "--", "/"], capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
+class DockerfilePathTest(unittest.TestCase):
+    script = step_script("image-release.yml", "Validate dockerfile_path")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name).resolve()
+        self.ws = tmp / "ws"
+        (self.ws / "backend").mkdir(parents=True)
+        (self.ws / "backend" / "Dockerfile").write_text("FROM scratch\n")
+        outside = tmp / "outside"
+        outside.mkdir()
+        (outside / "Dockerfile").write_text("FROM scratch\n")
+        (self.ws / "inner").symlink_to(self.ws / "backend")
+        (self.ws / "escape").symlink_to(outside)
+        (self.ws / "link.Dockerfile").symlink_to(self.ws / "backend" / "Dockerfile")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def check(self, path):
+        env = dict(os.environ, DOCKERFILE_PATH=path, GITHUB_WORKSPACE=str(self.ws))
+        return subprocess.run(
+            ["bash", "-e", "-c", self.script],
+            cwd=self.ws, env=env, capture_output=True, text=True,
+        )
+
+    @unittest.skipUnless(has_gnu_realpath(), "needs GNU realpath -e")
+    def test_accepts_files_inside_the_workspace(self):
+        for path in ["backend/Dockerfile", "./backend/Dockerfile", "inner/Dockerfile"]:
+            with self.subTest(path=path):
+                result = self.check(path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+    @unittest.skipUnless(has_gnu_realpath(), "needs GNU realpath -e")
+    def test_rejects_paths_that_leave_or_dodge_the_workspace(self):
+        cases = {
+            "/etc/hosts": "must be relative",
+            "../outside/Dockerfile": "'..' path component",
+            "backend/../backend/Dockerfile": "'..' path component",
+            "b*/Dockerfile": "glob metacharacters",
+            "link.Dockerfile": "not a symlink",
+            "escape/Dockerfile": "resolves outside",
+            "backend": "not found",
+            "missing/Dockerfile": "not found",
+        }
+        for path, message in cases.items():
+            with self.subTest(path=path):
+                result = self.check(path)
+                self.assertNotEqual(result.returncode, 0, path)
+                self.assertIn(message, result.stdout)
+
+    @unittest.skipUnless(has_gnu_realpath(), "needs GNU realpath -e")
+    def test_escapes_newlines_in_the_error_message(self):
+        result = self.check("/x\n::warning::injected")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("\n::warning::", result.stdout)
+        self.assertIn("%0A::warning::injected", result.stdout)
+
+
+class ArtifactPrefixTest(unittest.TestCase):
+    steps = {
+        "go-release": (
+            step_script("go-release.yml", "Validate artifact_prefix"),
+            "ARTIFACT_PREFIX",
+        ),
+        "image-release": (
+            step_script("image-release.yml", "Validate prebuilt_artifact_prefix"),
+            "PREFIX",
+        ),
+    }
+
+    def check(self, step, value):
+        script, var = self.steps[step]
+        env = dict(os.environ, **{var: value})
+        return subprocess.run(
+            ["bash", "-e", "-c", script], env=env, capture_output=True, text=True
+        )
+
+    def test_accepts_separator_terminated_prefixes(self):
+        for step in self.steps:
+            for value in ["dcf-platform-cli_", "cli-", "A.b-c_"]:
+                with self.subTest(step=step, value=value):
+                    self.assertEqual(self.check(step, value).returncode, 0)
+
+    def test_rejects_prefixes_another_call_could_match(self):
+        bad = [
+            "cli",  # no trailing separator
+            "_cli_",  # leading separator
+            "a b_",
+            "a/b_",
+            "a*_",
+            "binary-x_",  # matched by an unprefixed call's binary-*
+            "x_binary-y_",
+            "prebuilt-x_",
+            "x-prebuilt-",
+            "cli_\n",
+        ]
+        for step in self.steps:
+            for value in bad:
+                with self.subTest(step=step, value=value):
+                    result = self.check(step, value)
+                    self.assertNotEqual(result.returncode, 0, value)
+                    self.assertIn("::error::", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
