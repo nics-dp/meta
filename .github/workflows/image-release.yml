@@ -153,7 +153,7 @@ on:
         required: false
         type: string
         default: ""
-        description: "Path (relative to the caller repository workspace) of the Dockerfile to copy into external_path/Dockerfile, overriding any Dockerfile the external repo ships with. Must be a regular file (symlinks are rejected). Required when external_repo is set; otherwise ignored."
+        description: "Path (relative to the caller repository workspace) of the Dockerfile. With external_repo: copied into external_path/Dockerfile, overriding any Dockerfile the external repo ships with, and required. Without external_repo: the Dockerfile to build instead of ${context}/Dockerfile (e.g. a monorepo building backend/Dockerfile from the repo-root context); empty keeps ${context}/Dockerfile. Must be a regular file (symlinks are rejected)."
       external_repo_allowlist:
         required: false
         type: string
@@ -338,9 +338,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Warn on orphan external_repo inputs
-        if: inputs.external_repo == '' && (inputs.dockerfile_path != '' || inputs.external_ref != '')
+        if: inputs.external_repo == '' && inputs.external_ref != ''
         env:
-          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
           EXTERNAL_REF: ${{ inputs.external_ref }}
         run: |
           # Escape a value before interpolating it into a ::error::/::warning::
@@ -355,14 +354,48 @@ jobs:
             s=${s//$'\n'/'%0A'}
             printf '%s' "$s"
           }
-          # dockerfile_path / external_ref only take effect alongside
-          # external_repo; surface a warning so callers don't assume they were
-          # silently honored.
-          if [[ -n "$DOCKERFILE_PATH" ]]; then
-            echo "::warning::dockerfile_path ('$(esc "$DOCKERFILE_PATH")') was set without external_repo and will be ignored"
-          fi
-          if [[ -n "$EXTERNAL_REF" ]]; then
-            echo "::warning::external_ref ('$(esc "$EXTERNAL_REF")') was set without external_repo and will be ignored"
+          # external_ref only takes effect alongside external_repo; surface a
+          # warning so callers don't assume it was silently honored.
+          echo "::warning::external_ref ('$(esc "$EXTERNAL_REF")') was set without external_repo and will be ignored"
+
+      # Without external_repo, dockerfile_path names the Dockerfile to build in
+      # place of ${context}/Dockerfile. Same path rules as the external_repo
+      # overlay below: relative, no '..' component, no glob metacharacters, a
+      # regular file that exists in the caller's workspace.
+      - name: Validate in-repo dockerfile_path
+        if: inputs.external_repo == '' && inputs.dockerfile_path != ''
+        env:
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
+        run: |
+          esc() {
+            local s=$1
+            s=${s//'%'/'%25'}
+            s=${s//$'\r'/'%0D'}
+            s=${s//$'\n'/'%0A'}
+            printf '%s' "$s"
+          }
+          has_dotdot() {
+            case "$1" in
+              ..|../*|*/..|*/../*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          NORM_DOCKERFILE_PATH="${DOCKERFILE_PATH#./}"
+          if [[ "$NORM_DOCKERFILE_PATH" == /* ]]; then
+            echo "::error::dockerfile_path must be relative to the caller repository workspace, got '$(esc "$DOCKERFILE_PATH")'"
+            exit 1
+          elif has_dotdot "$NORM_DOCKERFILE_PATH"; then
+            echo "::error::dockerfile_path must not contain a '..' path component, got '$(esc "$DOCKERFILE_PATH")'"
+            exit 1
+          elif [[ "$NORM_DOCKERFILE_PATH" == *[*?\[]* ]]; then
+            echo "::error::dockerfile_path must not contain glob metacharacters (*, ?, [), got '$(esc "$DOCKERFILE_PATH")'"
+            exit 1
+          elif [[ -L "$NORM_DOCKERFILE_PATH" ]]; then
+            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' must be a regular file, not a symlink"
+            exit 1
+          elif [[ ! -f "$NORM_DOCKERFILE_PATH" ]]; then
+            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' not found in the caller repository workspace"
+            exit 1
           fi
 
       - name: Validate external_repo inputs
@@ -860,12 +893,14 @@ jobs:
           # caller points context at a monorepo subpath). Pin file explicitly
           # so build never silently picks up an upstream Dockerfile.
           #
-          # When external_repo is not set, fall back to ${context}/Dockerfile.
-          # This is the path build-push-action would currently infer on its
-          # own, but setting it explicitly pins behaviour against future action
-          # changes and keeps existing callers identical regardless of how the
-          # action handles an empty `file:` input.
-          file: ${{ inputs.external_repo != '' && format('{0}/Dockerfile', inputs.external_path) || format('{0}/Dockerfile', inputs.context) }}
+          # When external_repo is not set, build dockerfile_path if the caller
+          # set it (validated above), else ${context}/Dockerfile. The latter is
+          # the path build-push-action would currently infer on its own, but
+          # setting it explicitly pins behaviour against future action changes
+          # and keeps existing callers identical regardless of how the action
+          # handles an empty `file:` input. BuildKit reads <file>.dockerignore
+          # next to a Dockerfile outside the context root.
+          file: ${{ inputs.external_repo != '' && format('{0}/Dockerfile', inputs.external_path) || (inputs.dockerfile_path != '' && inputs.dockerfile_path || format('{0}/Dockerfile', inputs.context)) }}
           # Empty target lets build-push-action build the Dockerfile's last
           # stage (current behaviour). Service callers pass target: runtime to
           # ship the hardened runtime stage instead of the trailing debug stage.
