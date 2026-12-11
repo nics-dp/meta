@@ -5,7 +5,8 @@ Needs a go toolchain on PATH: the cases write real coverage with `go test`.
 From the module root the component is the first path segment below the module
 path (after an optional internal/); from a project directory below the
 module's go.mod (a monorepo) it is the first segment below that directory, not
-one row named after the module.
+one row named after the module, and a package elsewhere in the module that
+coverpkg names splits by its path below the module root.
 """
 
 import os
@@ -53,9 +54,9 @@ class GoReportTest(unittest.TestCase):
         (d / f"{name}.go").write_text(SRC.format(name=name))
         (d / f"{name}_test.go").write_text(TEST.format(name=name))
 
-    def components(self, cwd):
+    def components(self, cwd, *flags):
         subprocess.run(
-            ["go", "test", "-coverprofile=coverage.out", "./..."],
+            ["go", "test", *flags, "-coverprofile=coverage.out", "./..."],
             cwd=cwd, env=self.env, check=True, capture_output=True,
         )
         result = subprocess.run(
@@ -77,6 +78,18 @@ class GoReportTest(unittest.TestCase):
         self.package(backend, "api")
         self.package(backend, "rbac")
         self.assertEqual(self.components(backend), ["api", "rbac"])
+
+    def test_package_elsewhere_in_a_hostname_module(self):
+        backend = self.repo / "backend"
+        self.package(backend, "api")
+        self.package(self.repo, "shared")
+        (backend / "internal/api/use.go").write_text(
+            'package api\n\nimport "ex.com/m/internal/shared"\n\n'
+            "// G calls shared.F.\nfunc G() int { return shared.F(2) }\n"
+        )
+        self.assertEqual(
+            sorted(self.components(backend, "-coverpkg=ex.com/m/...")), ["api", "shared"]
+        )
 
 
 if __name__ == "__main__":
