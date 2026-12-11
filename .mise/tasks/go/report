@@ -115,8 +115,18 @@ END {
 echo ""
 echo "=== Coverage Summary ==="
 echo "Total: $TOTAL_COV"
+# The name column is at least 16 wide and widens to the longest name, so a
+# "(module) " label does not push its value out of line.
 echo "$COMP_DATA" | awk -F'\t' '{
-    if ($2 == "N/A") printf "  %-16s N/A\n", $1
-    else printf "  %-16s %s%%\n", $1, $2
+    n[NR] = $1; v[NR] = $2
+    if (length($1) > w) w = length($1)
+}
+END {
+    if (w < 16) w = 16
+    name = "  %-" w "s "
+    for (i = 1; i <= NR; i++) {
+        if (v[i] == "N/A") printf name "N/A\n", n[i]
+        else printf name "%s%%\n", n[i], v[i]
+    }
 }'
 echo "========================"
