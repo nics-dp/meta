@@ -27,8 +27,10 @@ go tool cover -html="$MERGED_COV" -o "$HTML_REPORT"
 #   3. The first remaining path segment is the component.
 # Run from a project directory below the module's go.mod (a monorepo), the
 # prefix is the module path plus that directory, so the project's own packages
-# split into components; packages elsewhere in the module keep the module name.
+# split into components; packages elsewhere in the module (coverpkg can name
+# them) fall back to the module path alone and split by their path below it.
 MODULE=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
+MODNAME=$MODULE
 if [ -z "$MODULE" ]; then
     gomod=$(go env GOMOD 2>/dev/null || true)
     if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
@@ -37,6 +39,7 @@ if [ -z "$MODULE" ]; then
         modname=$(awk '/^module / {print $2; exit}' "$gomod")
         if [ -n "$modname" ] && [ "$here" != "$modroot" ]; then
             MODULE="$modname/${here#"$modroot"/}"
+            MODNAME=$modname
         fi
     fi
 fi
@@ -47,7 +50,7 @@ FUNC_NO_TOTAL=$(echo "$FUNC_OUTPUT" | grep -v "total:")
 TOTAL_COV=$(echo "$FUNC_OUTPUT" | grep "total:" | awk '{print $NF}')
 
 # Generate component coverage data (TSV: component\tavg_coverage)
-COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" '
+COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" -v modname="$MODNAME" '
 {
     coverage_str = $NF
     gsub(/%/, "", coverage_str)
@@ -57,6 +60,8 @@ COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" '
     # Strip module prefix if present
     if (module != "" && index(path, module "/") == 1) {
         path = substr(path, length(module) + 2)
+    } else if (modname != "" && index(path, modname "/") == 1) {
+        path = substr(path, length(modname) + 2)
     }
     # Strip optional internal/ layer
     sub(/^internal\//, "", path)
