@@ -7,7 +7,9 @@ arguments, so the cases check the call without downloading mutator. From a
 project directory below the module's go.mod (a monorepo), mutator must get
 the module root as --root, the file under the project directory and a test
 command that starts in the project directory; from the module root, none of
-that changes.
+that changes. A project directory more than two levels below the root stops
+the atom (mutator reads no coverage there), and a profile left at the module
+root is set aside while mutator runs and put back afterwards.
 """
 
 import os
@@ -24,6 +26,9 @@ STUB = """#!/usr/bin/env bash
 while [ "$#" -gt 0 ] && [ "$1" != mutator ]; do shift; done
 shift
 printf '%s\\0' "$PWD" "$@" > "$STUB_UVX_LOG"
+if [ -n "${STUB_PROBE:-}" ]; then
+  if [ -e "$STUB_PROBE" ]; then echo present; else echo absent; fi > "$STUB_PROBE_LOG"
+fi
 """
 CALC = """package calc
 
@@ -75,7 +80,7 @@ class GoMutateRootTest(unittest.TestCase):
         )
         return base, f"ex.com/m/{pkg.rsplit('/calc', 1)[0]}/..."
 
-    def run_atom(self, cwd, coverpkg):
+    def run_atom(self, cwd, coverpkg, expect=0, **extra):
         env = {
             k: v
             for k, v in os.environ.items()
@@ -88,11 +93,14 @@ class GoMutateRootTest(unittest.TestCase):
             GOFLAGS="",
             GO_COVERPKG=coverpkg,
             usage_files="internal/calc/calc.go",
+            **extra,
         )
         result = subprocess.run(
             [BASH, str(ATOM)], cwd=cwd, env=env, capture_output=True, text=True
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+        if expect != 0:
+            return result
         cwd_seen, *args = self.log.read_text().rstrip("\0").split("\0")
         return Path(cwd_seen), args
 
@@ -117,6 +125,21 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(args[-1], "internal/calc/calc.go")
         test_cmd = args[args.index("--test-command") + 1]
         self.assertTrue(test_cmd.startswith("go test "), test_cmd)
+
+    def test_project_dir_too_deep_for_mutator_stops_the_atom(self):
+        project, coverpkg = self.project("services/api/backend")
+        result = self.run_atom(project, coverpkg, expect=2)
+        self.assertIn("more than two levels below the module root", result.stderr)
+        self.assertFalse(self.log.exists(), "mutator must not run")
+
+    def test_module_root_profile_is_set_aside_during_the_run(self):
+        project, coverpkg = self.project("backend")
+        stale = self.repo / "coverage.out"
+        stale.write_text("mode: set\nex.com/m/backend/internal/calc/calc.go:4.1,4.2 1 1\n")
+        probe_log = self.tmp / "probe.log"
+        self.run_atom(project, coverpkg, STUB_PROBE=str(stale), STUB_PROBE_LOG=str(probe_log))
+        self.assertEqual(probe_log.read_text().strip(), "absent")
+        self.assertTrue(stale.read_text().startswith("mode: set"), "profile must be put back")
 
 
 if __name__ == "__main__":
