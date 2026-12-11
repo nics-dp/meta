@@ -13,6 +13,16 @@
 # A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
 # atom. Outside a pull request, with no files named, there is nothing to
 # mutate: a whole-module run is too slow for CI and is run by hand.
+#
+# Run from a project directory below its module's go.mod (a monorepo), mutator
+# gets the module root as --root: its workers copy go.mod from the project
+# root, and it names coverage rows through the nearest go.mod at or below that
+# root, so from the project directory every worker build would resolve imports
+# to the unmutated tree and no coverage row would match (every site reported
+# uncovered, the atom green). Each file is then passed under the project
+# directory, the test command starts with `cd <project directory>`, and the
+# coverage go:test writes there is one of the <dir>/target/coverage/go profiles
+# mutator reads from the root.
 
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -28,6 +38,18 @@ gowork=$(go env GOWORK)
 if [ -n "$gowork" ] && [ "$gowork" != "off" ]; then
   echo "go:mutate: a Go workspace is active ($gowork); run with GOWORK=off" >&2
   exit 2
+fi
+
+mutate_root=""
+mutate_prefix=""
+gomod=$(go env GOMOD 2>/dev/null || true)
+if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
+  modroot=$(cd "$(dirname "$gomod")" && pwd -P)
+  here=$(pwd -P)
+  if [ "$here" != "$modroot" ]; then
+    mutate_root=$modroot
+    mutate_prefix=${here#"$modroot"/}
+  fi
 fi
 
 files=()
@@ -71,7 +93,16 @@ for f in "${files[@]}"; do
     continue
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
-  quality_mutate_file "$f" "$test_cmd" "$report"
+  if [ -n "$mutate_root" ]; then
+    rel=$f
+    while [ "$rel" != "${rel#./}" ]; do
+      rel=${rel#./}
+    done
+    quality_mutate_file "$f" "cd $(printf '%q' "$mutate_prefix") && $test_cmd" "$report" \
+      "$mutate_root" "$mutate_prefix/$rel"
+  else
+    quality_mutate_file "$f" "$test_cmd" "$report"
+  fi
 done
 
 quality_summary "Mutation testing" "$report"

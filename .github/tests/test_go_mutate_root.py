@@ -1,0 +1,123 @@
+"""Check which root, file and test command go:mutate hands to mutator.
+
+Run with: python3 .github/tests/test_go_mutate_root.py
+Needs a go toolchain on PATH: the atom writes real coverage with `go test`.
+A stub uvx stands in for mutator and records its working directory and
+arguments, so the cases check the call without downloading mutator. From a
+project directory below the module's go.mod (a monorepo), mutator must get
+the module root as --root, the file under the project directory and a test
+command that starts in the project directory; from the module root, none of
+that changes.
+"""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ATOM = ROOT / ".mise/tasks/go/mutate"
+BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+STUB = """#!/usr/bin/env bash
+while [ "$#" -gt 0 ] && [ "$1" != mutator ]; do shift; done
+shift
+printf '%s\\0' "$PWD" "$@" > "$STUB_UVX_LOG"
+"""
+CALC = """package calc
+
+// Add returns a + b.
+func Add(a, b int) int { return a + b }
+"""
+CALC_TEST = """package calc_test
+
+import (
+\t"testing"
+
+\t"ex.com/m/{pkg}"
+)
+
+func TestAdd(t *testing.T) {{
+\tif calc.Add(2, 3) != 5 {{
+\t\tt.Fatal("add")
+\t}}
+}}
+"""
+
+
+@unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
+class GoMutateRootTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name).resolve()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "uvx").write_text(STUB)
+        (self.bin / "uvx").chmod(0o755)
+        self.log = self.tmp / "uvx.log"
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        (self.repo / "go.mod").write_text("module ex.com/m\n\ngo 1.21\n")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def project(self, prefix):
+        base = self.repo / prefix if prefix else self.repo
+        pkg = f"{prefix}/internal/calc" if prefix else "internal/calc"
+        (base / "internal/calc").mkdir(parents=True)
+        (base / "internal/calc/calc.go").write_text(CALC)
+        (base / "test/internal/calc").mkdir(parents=True)
+        (base / "test/internal/calc/calc_test.go").write_text(
+            CALC_TEST.format(pkg=pkg)
+        )
+        return base, f"ex.com/m/{pkg.rsplit('/calc', 1)[0]}/..."
+
+    def run_atom(self, cwd, coverpkg):
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("GO_TEST_", "GO_COVERPKG", "GITHUB_"))
+        }
+        env.update(
+            PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            STUB_UVX_LOG=str(self.log),
+            GOWORK="off",
+            GOFLAGS="",
+            GO_COVERPKG=coverpkg,
+            usage_files="internal/calc/calc.go",
+        )
+        result = subprocess.run(
+            [BASH, str(ATOM)], cwd=cwd, env=env, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        cwd_seen, *args = self.log.read_text().rstrip("\0").split("\0")
+        return Path(cwd_seen), args
+
+    def test_project_dir_below_the_module_runs_from_the_module_root(self):
+        project, coverpkg = self.project("backend")
+        cwd_seen, args = self.run_atom(project, coverpkg)
+        self.assertEqual(cwd_seen, project)
+        self.assertEqual(args[args.index("--root") + 1], str(self.repo))
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+        test_cmd = args[args.index("--test-command") + 1]
+        self.assertTrue(test_cmd.startswith("cd backend && go test "), test_cmd)
+        self.assertTrue(
+            (project / "target/coverage/go/coverage.out").is_file(),
+            "coverage must sit where mutator's */target/coverage/go glob reads it",
+        )
+
+    def test_module_root_keeps_the_plain_call(self):
+        project, coverpkg = self.project("")
+        cwd_seen, args = self.run_atom(project, coverpkg)
+        self.assertEqual(cwd_seen, self.repo)
+        self.assertNotIn("--root", args)
+        self.assertEqual(args[-1], "internal/calc/calc.go")
+        test_cmd = args[args.index("--test-command") + 1]
+        self.assertTrue(test_cmd.startswith("go test "), test_cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()

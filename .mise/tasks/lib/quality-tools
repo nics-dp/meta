@@ -568,19 +568,23 @@ quality_crap_score() {
   return "$status"
 }
 
-# quality_mutate_file <file> <test-command> <report>: run mutator on one file
-# against the coverage already written, print its output and append the
-# SURVIVED and Total lines to <report>. QUALITY_MUTATE_WORST keeps the highest
-# exit status for quality_mutate_exit.
+# quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
+# mutator on one file against the coverage already written, print its output
+# and append the SURVIVED and Total lines to <report>. With <root>, mutator
+# runs with --root <root> on <path>, the file's path from that root (go:mutate
+# below a monorepo's module root). QUALITY_MUTATE_WORST keeps the highest exit
+# status for quality_mutate_exit.
 #
 # --mutate-all: mutator otherwise keeps a killed result for a function whose
 # text has not changed, which stays killed even after its tests are weakened.
 QUALITY_MUTATE_WORST=0
 quality_mutate_file() {
-  local file=$1 test_cmd=$2 report=$3 one code=0
+  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0
+  local args=(--mutate-all --use-existing-coverage)
+  [ -n "$root" ] && args+=(--root "$root")
   one=$(mktemp)
   echo "==> $file ($test_cmd)"
-  quality_mutator --mutate-all --use-existing-coverage --test-command "$test_cmd" "$file" > "$one" 2>&1 || code=$?
+  quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
   cat "$one"
   {
     echo "== $file (exit $code)"
