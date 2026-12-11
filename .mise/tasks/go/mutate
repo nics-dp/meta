@@ -22,7 +22,11 @@
 # uncovered, the atom green). Each file is then passed under the project
 # directory, the test command starts with `cd <project directory>`, and the
 # coverage go:test writes there is one of the <dir>/target/coverage/go profiles
-# mutator reads from the root.
+# mutator reads from the root. mutator reads those only one or two levels below
+# the root, so a deeper project directory or nested module stops the atom
+# instead of passing with every site uncovered. The root's own profiles are set
+# aside with this directory's; another project's profile is not (its own atom
+# may be running), and mutator merges it into this run's coverage.
 
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -74,10 +78,21 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
+if [ -n "$mutate_root" ]; then
+  while IFS= read -r d; do
+    p=$mutate_prefix${d:+/$d}
+    case "$p" in
+      */*/*)
+        echo "go:mutate: $p is more than two levels below the module root $mutate_root; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
+        exit 2 ;;
+    esac
+  done < <(echo; quality_go_nested_modules 2>/dev/null)
+fi
+
 report=$(mktemp)
 trap 'rm -f "$report"; quality_restore; quality_unlock' EXIT
 quality_lock
-quality_go_profiles_aside
+quality_go_profiles_aside "$mutate_root"
 quality_go_coverage
 
 skipped=0

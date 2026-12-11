@@ -100,15 +100,20 @@ quality_node_sources() {
 # winning for the same source), so a report left by an earlier go:test or
 # vitest run would be read next to the fresh one and skew the scores. The atoms
 # move those files aside for the run and put them back afterwards. A symbolic
-# link is moved and restored as the link itself, dangling or not.
+# link is moved and restored as the link itself, dangling or not. A path is
+# relative to the working directory or absolute; each is put back where it was.
 QUALITY_ASIDE_DIR=""
 quality_aside() {
-  local f
+  local f dest
   QUALITY_ASIDE_DIR=$(mktemp -d)
   for f in "$@"; do
     [ -e "$f" ] || [ -L "$f" ] || continue
-    mkdir -p "$QUALITY_ASIDE_DIR/$(dirname "$f")"
-    mv "$f" "$QUALITY_ASIDE_DIR/$f"
+    case "$f" in
+      /*) dest="$QUALITY_ASIDE_DIR/abs$f" ;;
+      *) dest="$QUALITY_ASIDE_DIR/rel/$f" ;;
+    esac
+    mkdir -p "$(dirname "$dest")"
+    mv "$f" "$dest"
   done
 }
 quality_restore() {
@@ -116,8 +121,10 @@ quality_restore() {
   [ -n "$QUALITY_ASIDE_DIR" ] || return 0
   while IFS= read -r f; do
     f=${f#./}
-    mkdir -p "$(dirname "$f")"
-    mv "$QUALITY_ASIDE_DIR/$f" "$f"
+    case "$f" in
+      abs/*) mkdir -p "$(dirname "/${f#abs/}")"; mv "$QUALITY_ASIDE_DIR/$f" "/${f#abs/}" ;;
+      rel/*) mkdir -p "$(dirname "${f#rel/}")"; mv "$QUALITY_ASIDE_DIR/$f" "${f#rel/}" ;;
+    esac
   done < <(cd "$QUALITY_ASIDE_DIR" && find . ! -type d)
   rm -rf "$QUALITY_ASIDE_DIR"
   QUALITY_ASIDE_DIR=""
@@ -131,8 +138,10 @@ quality_restore() {
 # module directory like any other, where bash's default glob would skip it,
 # and a tracked go.mod under one still passes quality_go_nested_modules'
 # git ls-files pathspec.
+# With a module root below which this directory sits (go:mutate's --root), the
+# root's own profiles are set aside too: mutator reads them from that root.
 quality_go_profiles_aside() {
-  local restore_nullglob restore_dotglob nested
+  local root=${1:-} restore_nullglob restore_dotglob nested
   # shopt -p prints the option's current state either way but, queried this
   # way, exits 1 when the option is unset (the default for both here), which
   # would otherwise trip set -e in every caller before coverage ever runs.
@@ -142,6 +151,9 @@ quality_go_profiles_aside() {
   nested=(*/target/coverage/go/coverage.out */*/target/coverage/go/coverage.out)
   eval "$restore_nullglob"
   eval "$restore_dotglob"
+  if [ -n "$root" ]; then
+    nested+=("$root/coverage.out" "$root/target/coverage/coverage.out" "$root/target/coverage/go/coverage.out")
+  fi
   quality_aside coverage.out target/coverage/coverage.out ${nested[@]+"${nested[@]}"}
 }
 
