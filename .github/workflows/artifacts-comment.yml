@@ -41,10 +41,15 @@ jobs:
               return;
             }
 
-            // [<artifact_prefix>]prebuilt-* and [<artifact_prefix>]binary-<target>:
-            // go-release's artifact_prefix matches [A-Za-z0-9][A-Za-z0-9._-]*[_-].
-            const PREBUILT = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*[_-])?prebuilt-/;
-            const BINARY = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*[_-])?binary-(.+)$/;
+            // Unprefixed names keep the plain prebuilt-* / binary-* match. A name
+            // with go-release's artifact_prefix ([A-Za-z0-9][A-Za-z0-9._-]*[_-])
+            // matches only the exact shapes go-release uploads (<goos>-<goarch>
+            // with an optional -v<goarm>), so a caller's own artifact that merely
+            // contains "prebuilt-" or "binary-" is neither hidden nor relabelled.
+            const PREFIX = '[A-Za-z0-9][A-Za-z0-9._-]*[_-]';
+            const TARGET = '[a-z0-9]+-[a-z0-9]+(?:-v[0-9]+)?';
+            const PREBUILT = new RegExp(`^(?:prebuilt-|${PREFIX}prebuilt-${TARGET}$)`);
+            const BINARY = new RegExp(`^(?:binary-(.+)|${PREFIX}binary-(${TARGET}))$`);
 
             // List artifacts for current workflow run.
             // NOTE: do NOT pass a map function here. octokit's paginate has a
@@ -61,7 +66,7 @@ jobs:
               // Hide internal "prebuilt-*" binaries (image-release prebuilt-mode
               // plumbing, 1-day retention) from the user-facing artifacts comment;
               // they duplicate the binary-* release archives. go-release's
-              // artifact_prefix may precede the name and ends in "_" or "-".
+              // artifact_prefix may precede the name (PREBUILT above).
               return art?.id && name && name !== 'undefined' && !PREBUILT.test(name);
             });
 
@@ -81,7 +86,7 @@ jobs:
               }
               const bin = BINARY.exec(name);
               if (bin) {
-                const t = bin[1];
+                const t = bin[1] ?? bin[2];
                 return `**Standalone binary** (${t}) — \`unzip ${name}.zip\`, extract the inner archive ` +
                   `(\`.tar.gz\`, or \`.zip\` on Windows), then run the executable directly (no container).`;
               }
