@@ -4,8 +4,8 @@ Run with: python3 .github/tests/test_release_inputs.py
 Each test pulls a step's `run:` script out of the workflow file, so the cases
 exercise the shell the runner executes: image-release's "Validate
 dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
-"Validate artifact_prefix". The dockerfile_path cases need GNU `realpath -e`
-(as on the ubuntu runners) and are skipped without it.
+"Validate artifact_prefix" and "Validate readme_path". The path cases need GNU
+`realpath -e` (as on the ubuntu runners) and are skipped without it.
 """
 
 import os
@@ -99,6 +99,47 @@ class DockerfilePathTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("\n::warning::", result.stdout)
         self.assertIn("%0A::warning::injected", result.stdout)
+
+
+class ReadmePathTest(unittest.TestCase):
+    script = step_script("go-release.yml", "Validate readme_path")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name).resolve()
+        self.ws = tmp / "ws"
+        (self.ws / "cli").mkdir(parents=True)
+        (self.ws / "cli" / "README.md").write_text("cli\n")
+        outside = tmp / "outside"
+        outside.mkdir()
+        (outside / "README.md").write_text("outside\n")
+        (self.ws / "escape").symlink_to(outside)
+        (self.ws / "link.md").symlink_to(self.ws / "cli" / "README.md")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def check(self, path):
+        env = dict(os.environ, README_PATH=path, GITHUB_WORKSPACE=str(self.ws))
+        return subprocess.run(
+            ["bash", "-e", "-c", self.script],
+            cwd=self.ws, env=env, capture_output=True, text=True,
+        )
+
+    @unittest.skipUnless(has_gnu_realpath(), "needs GNU realpath -e")
+    def test_accepts_a_file_in_the_repository(self):
+        for path in ["cli/README.md", "./cli/README.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.check(path).returncode, 0)
+
+    @unittest.skipUnless(has_gnu_realpath(), "needs GNU realpath -e")
+    def test_rejects_paths_outside_or_not_a_regular_file(self):
+        for path in ["/etc/hosts", "../outside/README.md", "cli/../cli/README.md",
+                     "cli/*.md", "link.md", "escape/README.md", "cli", "missing.md"]:
+            with self.subTest(path=path):
+                result = self.check(path)
+                self.assertNotEqual(result.returncode, 0, path)
+                self.assertIn("::error::readme_path", result.stdout)
 
 
 class ArtifactPrefixTest(unittest.TestCase):
