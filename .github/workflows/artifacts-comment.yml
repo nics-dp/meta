@@ -44,8 +44,9 @@ jobs:
             // Unprefixed names keep the plain prebuilt-* / binary-* match. A name
             // with go-release's artifact_prefix ([A-Za-z0-9][A-Za-z0-9._-]*[_-])
             // matches only the exact shapes go-release uploads (<goos>-<goarch>
-            // with an optional -v<goarm>), so a caller's own artifact that merely
-            // contains "prebuilt-" or "binary-" is neither hidden nor relabelled.
+            // with an optional -v<goarm>): a caller's own artifact that contains
+            // "prebuilt-" or "binary-" is hidden or relabelled only in that shape.
+            // test_release_inputs.py checks PREFIX against go-release's rule.
             const PREFIX = '[A-Za-z0-9][A-Za-z0-9._-]*[_-]';
             const TARGET = '[a-z0-9]+-[a-z0-9]+(?:-v[0-9]+)?';
             const PREBUILT = new RegExp(`^(?:prebuilt-|${PREFIX}prebuilt-${TARGET}$)`);

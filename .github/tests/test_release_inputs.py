@@ -6,9 +6,12 @@ exercise the shell the runner executes: image-release's "Validate
 dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
 "Validate artifact_prefix" and "Validate readme_path". The path cases need GNU
 `realpath -e` (as on the ubuntu runners) and are skipped without it.
+ArtifactsCommentTest checks that artifacts-comment's name patterns take the
+prefixes those steps accept and match only go-release's artifact shapes.
 """
 
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -186,6 +189,54 @@ class ArtifactPrefixTest(unittest.TestCase):
                     result = self.check(step, value)
                     self.assertNotEqual(result.returncode, 0, value)
                     self.assertIn("::error::", result.stdout)
+
+
+class ArtifactsCommentTest(unittest.TestCase):
+    source = (WORKFLOWS / "artifacts-comment.yml").read_text()
+
+    @classmethod
+    def const(cls, name):
+        found = re.findall(rf"const {name} = '([^']*)';", cls.source)
+        assert len(found) == 1, name
+        return found[0]
+
+    @classmethod
+    def setUpClass(cls):
+        prefix, target = cls.const("PREFIX"), cls.const("TARGET")
+        cls.prebuilt = re.compile(rf"^(?:prebuilt-|{prefix}prebuilt-{target}$)")
+        cls.binary = re.compile(rf"^(?:binary-(.+)|{prefix}binary-({target}))$")
+
+    def test_prefix_is_the_rule_go_release_validates(self):
+        rule = re.search(
+            r'=~ \^(.*)\$ \|\|', step_script("go-release.yml", "Validate artifact_prefix")
+        ).group(1)
+        self.assertEqual(self.const("PREFIX"), rule)
+
+    def test_hides_prebuilt_artifacts_of_go_release_shape_only(self):
+        hidden = ["prebuilt-linux-amd64", "dcf-platform-cli_prebuilt-linux-amd64",
+                  "cli-prebuilt-linux-arm-v7"]
+        shown = ["my-prebuilt-notes", "cli_prebuilt-linux-amd64.tar", "coverage-report"]
+        for name in hidden:
+            with self.subTest(name=name):
+                self.assertTrue(self.prebuilt.search(name))
+        for name in shown:
+            with self.subTest(name=name):
+                self.assertFalse(self.prebuilt.search(name))
+
+    def test_labels_binary_artifacts_by_target(self):
+        cases = {
+            "binary-linux-amd64": "linux-amd64",
+            "binary-x": "x",
+            "dcf-platform-cli_binary-linux-amd64": "linux-amd64",
+            "dcf-platform-cli_binary-linux-arm-v7": "linux-arm-v7",
+        }
+        for name, target in cases.items():
+            with self.subTest(name=name):
+                m = self.binary.search(name)
+                self.assertEqual(m.group(1) or m.group(2), target)
+        for name in ["report-binary-size", "cli_binary-linux-amd64.zip", "sbom"]:
+            with self.subTest(name=name):
+                self.assertIsNone(self.binary.search(name))
 
 
 if __name__ == "__main__":
