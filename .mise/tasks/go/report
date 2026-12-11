@@ -28,7 +28,8 @@ go tool cover -html="$MERGED_COV" -o "$HTML_REPORT"
 # Run from a project directory below the module's go.mod (a monorepo), the
 # prefix is the module path plus that directory, so the project's own packages
 # split into components; packages elsewhere in the module (coverpkg can name
-# them) fall back to the module path alone and split by their path below it.
+# them) fall back to the module path alone, split by their path below it and
+# are labelled "(module) <component>" so they never merge into a project row.
 MODULE=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
 MODNAME=$MODULE
 if [ -z "$MODULE" ]; then
@@ -57,18 +58,20 @@ COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" -v modname="$MODNAME
     coverage = coverage_str + 0
 
     path = $1
+    label = ""
     # Strip module prefix if present
     if (module != "" && index(path, module "/") == 1) {
         path = substr(path, length(module) + 2)
-    } else if (modname != "" && index(path, modname "/") == 1) {
+    } else if (modname != "" && modname != module && index(path, modname "/") == 1) {
         path = substr(path, length(modname) + 2)
+        label = "(module) "
     }
     # Strip optional internal/ layer
     sub(/^internal\//, "", path)
 
     split(path, parts, "/")
     if (length(parts) >= 2) {
-        comp = parts[1]
+        comp = label parts[1]
         if (!(comp in seen)) {
             seen[comp] = 1
             order[++comp_count] = comp
