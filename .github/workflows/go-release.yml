@@ -424,7 +424,7 @@ jobs:
           mkdir -p "${ARCHIVE_DIR}"
           cp output/* "${ARCHIVE_DIR}/"
           if [ -n "$README_PATH" ]; then
-            cp "$README_PATH" "${ARCHIVE_DIR}/"
+            cp -- "$README_PATH" "${ARCHIVE_DIR}/"
             cp LICENSE* "${ARCHIVE_DIR}/" 2>/dev/null || true
           else
             cp README* LICENSE* "${ARCHIVE_DIR}/" 2>/dev/null || true
