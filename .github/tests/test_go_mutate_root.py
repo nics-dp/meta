@@ -159,9 +159,26 @@ class GoMutateRootTest(unittest.TestCase):
     def test_file_in_too_deep_nested_module_stops_the_atom(self):
         project, coverpkg = self.project("backend")
         self.nested_module(project, "a/b/c")
-        result = self.run_atom(project, coverpkg, expect=2, usage_files="a/b/c/nested.go")
-        self.assertIn("backend/a/b/c, more than two levels below", result.stderr)
-        self.assertFalse(self.log.exists(), "mutator must not run")
+        for name in ["a/b/c/nested.go", "a//b/./c/nested.go", "../backend/a/b/c/nested.go",
+                     str(project / "a/b/c/nested.go")]:
+            with self.subTest(name=name):
+                result = self.run_atom(project, coverpkg, expect=2, usage_files=name)
+                self.assertIn("backend/a/b/c, more than two levels below", result.stderr)
+                self.assertFalse(self.log.exists(), "mutator must not run")
+
+    def test_file_names_reach_mutator_in_plain_form(self):
+        project, coverpkg = self.project("backend")
+        for name in ["./internal//calc/calc.go", "../backend/internal/calc/calc.go"]:
+            with self.subTest(name=name):
+                _, args = self.run_atom(project, coverpkg, usage_files=name)
+                self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+
+    def test_file_outside_the_project_stops_the_atom(self):
+        project, coverpkg = self.project("backend")
+        self.project("cli")
+        result = self.run_atom(project, coverpkg, expect=2,
+                               usage_files="../cli/internal/calc/calc.go")
+        self.assertIn("outside the project directory", result.stderr)
 
 
 if __name__ == "__main__":

@@ -80,26 +80,35 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# strip_dot <path>: the path without leading ./ components.
-strip_dot() {
-  local rel=$1
-  while [ "$rel" != "${rel#./}" ]; do
-    rel=${rel#./}
-  done
-  printf '%s' "$rel"
-}
-
 if [ -n "$mutate_root" ]; then
+  # Each file is renamed relative to this directory through the filesystem,
+  # so x//y, x/./y, ../<project>/x or an absolute path compares and reaches
+  # mutator as its plain form; a file outside this directory stops the atom.
+  norm=()
+  for f in "${files[@]}"; do
+    dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || {
+      echo "go:mutate: $f: no such directory" >&2
+      exit 2
+    }
+    abs=$dir/$(basename "$f")
+    case "$abs" in
+      "$here"/*) norm+=("${abs#"$here"/}") ;;
+      *)
+        echo "go:mutate: $f is outside the project directory $here" >&2
+        exit 2 ;;
+    esac
+  done
+  files=("${norm[@]}")
+
   # A file's coverage lands in the profile of the nearest tracked go.mod
   # holding it below this directory, else in this directory's own.
   modules=$(git -c core.quotePath=false ls-files -- '*/go.mod')
   for f in "${files[@]}"; do
-    rel=$(strip_dot "$f")
     cov=""
     while IFS= read -r m; do
       [ -n "$m" ] || continue
       d=$(dirname "$m")
-      case "$rel" in
+      case "$f" in
         "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
       esac
     done <<< "$modules"
@@ -132,9 +141,8 @@ for f in "${files[@]}"; do
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
   if [ -n "$mutate_root" ]; then
-    rel=$(strip_dot "$f")
     quality_mutate_file "$f" "cd $(printf '%q' "$mutate_prefix") && $test_cmd" "$report" \
-      "$mutate_root" "$mutate_prefix/$rel"
+      "$mutate_root" "$mutate_prefix/$f"
   else
     quality_mutate_file "$f" "$test_cmd" "$report"
   fi
