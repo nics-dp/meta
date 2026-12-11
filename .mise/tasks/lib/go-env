@@ -5,7 +5,7 @@
 #   GO_TEST_PATHS    test target paths            default: ./test/... if test/ exists, else ./...
 #   GO_TEST_MOD      module mode                  default: GO_MOD_FLAG from lib/go-workspace
 #                                                 (readonly in workspace mode, else vendor
-#                                                 if vendor/ exists, else mod)
+#                                                 if the module root has vendor/, else mod)
 #   GO_COVERPKG      coverage instrumentation     default: <module>/internal/... if internal/ exists, else empty
 #   CGO_ENABLED      cgo on/off                   default: 1 (only when unset/empty;
 #                                                 `go:test --race|--full` force-sets it to 1)
