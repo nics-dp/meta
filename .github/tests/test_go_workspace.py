@@ -1,7 +1,8 @@
 """Check the Go atoms' workspace-mode handling against a stub go command.
 
 Run with: python3 .github/tests/test_go_workspace.py
-The stub answers `go env GOWORK` with STUB_GOWORK and records every call as
+The stub answers `go env GOWORK` with STUB_GOWORK and `go env GOMOD` with the
+nearest go.mod above the working directory, and records every call as
 "<GOWORK env>|<args>", so each case asserts which go commands an atom runs and
 which -mod value it picks, without a Go toolchain or a real go.work.
 """
@@ -18,6 +19,10 @@ STUB = """#!/usr/bin/env bash
 printf '%s|%s\\n' "${GOWORK-}" "$*" >> "$STUB_CALLS"
 if [ "$1 $2" = "env GOWORK" ]; then
   printf '%s\\n' "$STUB_GOWORK"
+elif [ "$1 $2" = "env GOMOD" ]; then
+  d=$PWD
+  while [ "$d" != / ] && [ ! -f "$d/go.mod" ]; do d=$(dirname "$d"); done
+  if [ -f "$d/go.mod" ]; then printf '%s\\n' "$d/go.mod"; else printf '/dev/null\\n'; fi
 fi
 """
 
@@ -38,7 +43,7 @@ class GoWorkspaceTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_bash(self, script, gowork, **extra_env):
+    def run_bash(self, script, gowork, cwd=None, **extra_env):
         env = dict(
             os.environ,
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -51,7 +56,7 @@ class GoWorkspaceTest(unittest.TestCase):
         env.update(extra_env)
         return subprocess.run(
             ["bash", "-c", script],
-            cwd=self.module,
+            cwd=cwd or self.module,
             env=env,
             capture_output=True,
             text=True,
@@ -62,12 +67,13 @@ class GoWorkspaceTest(unittest.TestCase):
             return []
         return self.calls.read_text().splitlines()
 
-    def mod_flag(self, gowork, vendored):
+    def mod_flag(self, gowork, vendored, cwd=None):
         if vendored:
             (self.module / "vendor").mkdir()
         result = self.run_bash(
             f'source "{TASKS}/lib/go-workspace"; echo "$GO_WORKSPACE|$GO_MOD_FLAG"',
             gowork,
+            cwd=cwd,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
@@ -79,6 +85,12 @@ class GoWorkspaceTest(unittest.TestCase):
 
     def test_vendored_module_outside_workspace_uses_vendor(self):
         self.assertEqual(self.mod_flag("", vendored=True), "|vendor")
+
+    def test_project_dir_below_a_vendored_module_uses_vendor(self):
+        # A monorepo project directory: go.mod and vendor/ sit one level up.
+        project = self.module / "backend"
+        project.mkdir()
+        self.assertEqual(self.mod_flag("", vendored=True, cwd=project), "|vendor")
 
     def test_gowork_off_is_not_workspace_mode(self):
         self.assertEqual(self.mod_flag("off", vendored=False), "|mod")
@@ -98,14 +110,14 @@ class GoWorkspaceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("workspace mode (/w/go.work)", result.stderr)
         self.assertEqual(
-            [c for c in self.recorded() if not c.endswith("|env GOWORK")], []
+            [c for c in self.recorded() if not c.endswith(("|env GOWORK", "|env GOMOD"))], []
         )
 
     def test_install_tidies_and_vendors_outside_workspace_mode(self):
         result = self.run_bash(f'bash "{TASKS}/go/install"', "")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            [c for c in self.recorded() if not c.endswith("|env GOWORK")],
+            [c for c in self.recorded() if not c.endswith(("|env GOWORK", "|env GOMOD"))],
             ["|mod tidy", "|mod vendor"],
         )
 

@@ -140,7 +140,8 @@ before changing any of these; the mechanism is in the code, the history in
   the install in both files.
 - Go atoms take their `-mod` value from `lib/go-workspace`: `readonly` under an
   active `go.work` (the go command rejects `vendor` and `mod` there and never
-  reads a module's `vendor/`), else `vendor` when `vendor/` exists, else `mod`.
+  reads a module's `vendor/`), else `vendor` when the module root (next to
+  `go.mod`, possibly a parent directory) has `vendor/`, else `mod`.
   In workspace mode `go:install` skips `go mod tidy` / `go mod vendor` so its
   dependents still run, and `doctor:go-vendor` checks with `GOWORK=off`.
   → `.mise/tasks/lib/go-workspace`; regression suite
