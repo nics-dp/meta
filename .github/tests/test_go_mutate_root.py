@@ -10,11 +10,12 @@ command that starts in the project directory; from the module root, none of
 that changes. A project directory more than two levels below the root stops
 the atom (mutator reads no coverage there), as does a file in a nested module
 that deep, while a deep nested module holding none of the files does not.
-Named files reach mutator in plain form however they are spelled (x//y,
-../<project>/x, an absolute path), even with CDPATH exported; a file outside
-the project directory or in a missing directory stops the atom. A profile
-left at the module root is set aside while mutator runs and put back
-afterwards.
+Below the module root, named files reach mutator in plain form however they
+are spelled (x//y, ../<project>/x, an absolute path), even with CDPATH
+exported, and a file outside the project directory or in a missing directory
+stops the atom; from the module root they are passed as spelled. A go:embed
+package is skipped without calling mutator. A profile left at the module root
+is set aside while mutator runs and put back afterwards.
 """
 
 import os
@@ -193,6 +194,7 @@ class GoMutateRootTest(unittest.TestCase):
         for name in ["internal/emb/emb.go", "./internal//emb/emb.go"]:
             with self.subTest(name=name):
                 result = self.run_atom(project, coverpkg, expect=None, usage_files=name)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
                 self.assertFalse(self.log.exists(), "mutator must not run")
 

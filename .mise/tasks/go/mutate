@@ -86,9 +86,9 @@ if [ -n "$mutate_root" ]; then
   # mutator as its plain form; a file outside this directory stops the atom.
   norm=()
   for f in "${files[@]}"; do
-    # CDPATH would make cd print its target into $dir; -- keeps a leading -
-    # in a name from reading as an option.
-    dir=$(CDPATH='' cd -- "$(dirname -- "$f")" 2>/dev/null && pwd -P) || {
+    # lib/quality-tools unsets CDPATH; -- keeps a leading - in a name from
+    # reading as an option.
+    dir=$(cd -- "$(dirname -- "$f")" 2>/dev/null && pwd -P) || {
       echo "go:mutate: $f: no such directory" >&2
       exit 2
     }
@@ -109,7 +109,7 @@ if [ -n "$mutate_root" ]; then
     cov=""
     while IFS= read -r m; do
       [ -n "$m" ] || continue
-      d=$(dirname "$m")
+      d=$(dirname -- "$m")
       case "$f" in
         "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
       esac
