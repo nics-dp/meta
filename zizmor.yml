@@ -10,8 +10,8 @@ rules:
       - codeql-reusable.yml:66
       - go-dependency-submission.yml:51
       - go-dependency-submission.yml:55
-      - go-release.yml:221
-      - go-release.yml:225
+      - go-release.yml:262
+      - go-release.yml:266
       - image-release.yml:228
       - image-release.yml:232
       - lib-dead-code.yml:54
