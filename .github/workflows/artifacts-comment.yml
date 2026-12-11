@@ -48,6 +48,10 @@ jobs:
             // `response.data.artifacts` is then undefined and every page maps to []
             // (silent "No valid artifacts found"). Paginate without a map returns
             // the artifacts directly.
+            // [<artifact_prefix>]prebuilt-* and [<artifact_prefix>]binary-<target>:
+            // go-release's artifact_prefix matches [A-Za-z0-9][A-Za-z0-9._-]*[_-].
+            const PREBUILT = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*[_-])?prebuilt-/;
+            const BINARY = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*[_-])?binary-(.+)$/;
             const artifacts = (await github.paginate(
               github.rest.actions.listWorkflowRunArtifacts,
               {owner, repo, run_id: context.runId, per_page: 100}
@@ -55,8 +59,9 @@ jobs:
               const name = typeof art?.name === 'string' ? art.name.trim() : '';
               // Hide internal "prebuilt-*" binaries (image-release prebuilt-mode
               // plumbing, 1-day retention) from the user-facing artifacts comment;
-              // they duplicate the binary-* release archives.
-              return art?.id && name && name !== 'undefined' && !name.startsWith('prebuilt-');
+              // they duplicate the binary-* release archives. go-release's
+              // artifact_prefix may precede the name and ends in "_" or "-".
+              return art?.id && name && name !== 'undefined' && !PREBUILT.test(name);
             });
 
             if (!artifacts.length) {
@@ -73,8 +78,9 @@ jobs:
                   `needed: \`unzip images.zip\`, then \`docker load -i image-linux-<arch>.tar\` for your arch and ` +
                   `\`docker run\` the loaded tag.`;
               }
-              if (name.startsWith('binary-')) {
-                const t = name.slice('binary-'.length);
+              const bin = BINARY.exec(name);
+              if (bin) {
+                const t = bin[1];
                 return `**Standalone binary** (${t}) — \`unzip ${name}.zip\`, extract the inner archive ` +
                   `(\`.tar.gz\`, or \`.zip\` on Windows), then run the executable directly (no container).`;
               }
