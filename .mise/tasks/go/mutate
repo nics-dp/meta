@@ -135,7 +135,7 @@ for f in "${files[@]}"; do
   # //go:embed refuses a symlink ("cannot embed irregular file"), so every
   # worker build of such a package fails and mutator would count each mutant
   # as killed. Those files are reported as not mutated instead of passing.
-  if grep -qs '^//go:embed' "$(dirname "$f")"/*.go; then
+  if grep -qs -e '^//go:embed' -- "$(dirname -- "$f")"/*.go; then
     echo "==> $f: SKIPPED (package uses //go:embed; mutator workers cannot build it)"
     echo "== $f SKIPPED: package uses //go:embed, which mutator's symlinked workers cannot build" >> "$report"
     skipped=$((skipped + 1))

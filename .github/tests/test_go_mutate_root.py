@@ -103,7 +103,8 @@ class GoMutateRootTest(unittest.TestCase):
         result = subprocess.run(
             [BASH, str(ATOM)], cwd=cwd, env=env, capture_output=True, text=True
         )
-        self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+        if expect is not None:
+            self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         if expect != 0:
             return result
         cwd_seen, *args = self.log.read_text().rstrip("\0").split("\0")
@@ -180,6 +181,20 @@ class GoMutateRootTest(unittest.TestCase):
         project, coverpkg = self.project("backend")
         _, args = self.run_atom(project, coverpkg, CDPATH=f".:{self.tmp}")
         self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+
+    def test_embed_package_is_skipped_under_any_spelling(self):
+        project, coverpkg = self.project("backend")
+        emb = project / "internal/emb"
+        emb.mkdir(parents=True)
+        (emb / "data.txt").write_text("x\n")
+        (emb / "emb.go").write_text(
+            'package emb\n\nimport _ "embed"\n\n//go:embed data.txt\nvar Data string\n'
+        )
+        for name in ["internal/emb/emb.go", "./internal//emb/emb.go"]:
+            with self.subTest(name=name):
+                result = self.run_atom(project, coverpkg, expect=None, usage_files=name)
+                self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
+                self.assertFalse(self.log.exists(), "mutator must not run")
 
     def test_file_in_a_missing_directory_stops_the_atom(self):
         project, coverpkg = self.project("backend")

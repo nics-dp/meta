@@ -341,7 +341,7 @@ quality_go_expand_tests() {
 # inside the kernel's ARG_MAX on Linux and macOS for any module this scores).
 quality_go_test_command() {
   local dir targets=() m rel ncmd t mod expanded
-  dir=$(dirname "$1")
+  dir=$(dirname -- "$1")
   # From the module root go:mutate's file arguments are not normalized, so a
   # leading ./ (or several)
   # is stripped before matching: quality_go_nested_modules and the mirrored
