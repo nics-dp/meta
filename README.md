@@ -100,7 +100,7 @@ Consumer 在自家 `mise.toml` 定義同名 task 即覆寫（mise 偏好近檔�
 | `CGO_ENABLED`    | `1`                                                         | race detector 須 cgo               |
 | `GO_TEST_CGO_ENABLED` | empty                                                  | 有設定時覆寫 `CGO_ENABLED`，只作用於 source `lib/go-env` 的 atom（`go:test`、`go:crap`、`go:mutate` 等）；給建置關 cgo、但測試 package 連結 cgo-only 依賴的 repo |
 
-`go:report` 額外自動讀 `go.mod` module path 解析 component（支援短 module 名與 hostname-style `github.com/<org>/<repo>` path）。
+`go:report` 額外自動讀 `go.mod` module path 解析 component（支援短 module 名與 hostname-style `github.com/<org>/<repo>` path；在 module 根目錄下的專案目錄執行時，以 module path 加該目錄為前綴）。
 
 ### Go workspace（`go.work`）跨 repo 開發
 

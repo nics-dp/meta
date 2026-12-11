@@ -25,7 +25,21 @@ go tool cover -html="$MERGED_COV" -o "$HTML_REPORT"
 #   1. Strip "<module>/" prefix from each cover line's path.
 #   2. Strip leading "internal/" (services nest components under internal/).
 #   3. The first remaining path segment is the component.
+# Run from a project directory below the module's go.mod (a monorepo), the
+# prefix is the module path plus that directory, so the project's own packages
+# split into components; packages elsewhere in the module keep the module name.
 MODULE=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
+if [ -z "$MODULE" ]; then
+    gomod=$(go env GOMOD 2>/dev/null || true)
+    if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
+        modroot=$(cd "$(dirname "$gomod")" && pwd -P)
+        here=$(pwd -P)
+        modname=$(awk '/^module / {print $2; exit}' "$gomod")
+        if [ -n "$modname" ] && [ "$here" != "$modroot" ]; then
+            MODULE="$modname/${here#"$modroot"/}"
+        fi
+    fi
+fi
 
 # Cache func output once to avoid repeated parsing
 FUNC_OUTPUT=$(go tool cover -func="$MERGED_COV")
