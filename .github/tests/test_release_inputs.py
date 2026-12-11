@@ -6,8 +6,9 @@ exercise the shell the runner executes: image-release's "Validate
 dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
 "Validate artifact_prefix" and "Validate readme_path". The path cases need GNU
 `realpath -e` (as on the ubuntu runners) and are skipped without it.
-ArtifactsCommentTest checks that artifacts-comment's name patterns take the
-prefixes those steps accept and match only go-release's artifact shapes.
+ArtifactsCommentTest compiles artifacts-comment's PREBUILT and BINARY patterns
+as the workflow builds them and checks that they take the prefixes those steps
+accept and match only go-release's artifact shapes.
 """
 
 import os
@@ -201,10 +202,16 @@ class ArtifactsCommentTest(unittest.TestCase):
         return found[0]
 
     @classmethod
+    def regexp(cls, name, prefix, target):
+        found = re.findall(rf"const {name} = new RegExp\(`([^`]*)`\);", cls.source)
+        assert len(found) == 1, name
+        return re.compile(found[0].replace("${PREFIX}", prefix).replace("${TARGET}", target))
+
+    @classmethod
     def setUpClass(cls):
         prefix, target = cls.const("PREFIX"), cls.const("TARGET")
-        cls.prebuilt = re.compile(rf"^(?:prebuilt-|{prefix}prebuilt-{target}$)")
-        cls.binary = re.compile(rf"^(?:binary-(.+)|{prefix}binary-({target}))$")
+        cls.prebuilt = cls.regexp("PREBUILT", prefix, target)
+        cls.binary = cls.regexp("BINARY", prefix, target)
 
     def test_prefix_is_the_rule_go_release_validates(self):
         rule = re.search(
