@@ -6,7 +6,8 @@ From the module root the component is the first path segment below the module
 path (after an optional internal/); from a project directory below the
 module's go.mod (a monorepo) it is the first segment below that directory, not
 one row named after the module, and a package elsewhere in the module that
-coverpkg names splits by its path below the module root.
+coverpkg names splits by its path below the module root under a "(module) "
+label, apart from a project component of the same name.
 """
 
 import os
@@ -83,12 +84,16 @@ class GoReportTest(unittest.TestCase):
         backend = self.repo / "backend"
         self.package(backend, "api")
         self.package(self.repo, "shared")
+        self.package(self.repo, "api")
         (backend / "internal/api/use.go").write_text(
-            'package api\n\nimport "ex.com/m/internal/shared"\n\n'
-            "// G calls shared.F.\nfunc G() int { return shared.F(2) }\n"
+            'package api\n\nimport (\n\t"ex.com/m/internal/shared"\n'
+            '\troot "ex.com/m/internal/api"\n)\n\n'
+            "// G calls shared.F and the root api.F.\n"
+            "func G() int { return shared.F(2) + root.F(3) }\n"
         )
         self.assertEqual(
-            sorted(self.components(backend, "-coverpkg=ex.com/m/...")), ["api", "shared"]
+            sorted(self.components(backend, "-coverpkg=ex.com/m/...")),
+            ["(module) api", "(module) shared", "api"],
         )
 
 
