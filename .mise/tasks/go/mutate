@@ -5,6 +5,7 @@
 #MISE depends=["go:install"]
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
 #USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate (default: the pull request's added or modified files)"
+#USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # Each mutant is judged by the tests of its own package plus the mirrored
 # package under test/, else every test directory a ...-pattern expands to
@@ -13,6 +14,12 @@
 # A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
 # atom. Outside a pull request, with no files named, there is nothing to
 # mutate: a whole-module run is too slow for CI and is run by hand.
+#
+# --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
+# (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
+# split one pull request's files between them. Each shard still writes the
+# whole module's coverage, because any test may cover any file, and its summary
+# and exit status cover its own files only; a shard left with no file passes.
 #
 # Run from a project directory below its module's go.mod (a monorepo), mutator
 # gets the module root as --root: its workers copy go.mod from the project
@@ -35,6 +42,9 @@ set -euo pipefail
 source "$(dirname "$0")/../lib/go-env"
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/quality-tools"
+
+# shellcheck disable=SC2154
+quality_shard_parse go:mutate "${usage_shard:-}" || exit 2
 
 # mutator runs each mutant in a worker directory under target/mutation-workers.
 # An active go.work lists the module's real directory, not the worker's, so
@@ -123,6 +133,13 @@ if [ -n "$mutate_root" ]; then
   done
 fi
 
+# Every named file was checked above, so a bad name fails each shard alike.
+quality_shard_files go:mutate || exit 2
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "go:mutate: shard $QUALITY_SHARD has no Go source file to mutate"
+  exit 0
+fi
+
 report=$(mktemp)
 trap 'rm -f "$report"; quality_restore; quality_unlock' EXIT
 quality_lock
@@ -150,6 +167,6 @@ for f in "${files[@]}"; do
   fi
 done
 
-quality_summary "Mutation testing" "$report"
+quality_summary "Mutation testing$(quality_shard_label)" "$report"
 [ "$skipped" -gt 0 ] && echo "go:mutate: $skipped file(s) not mutated (go:embed packages); see the summary" >&2
 quality_mutate_exit go:mutate

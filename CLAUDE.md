@@ -175,8 +175,12 @@ before changing any of these; the mechanism is in the code, the history in
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
   they take only the files added or modified since the base ref, which needs a
-  `fetch-depth: 0` checkout. → `.mise/tasks/lib/quality-tools`, the atom
-  headers.
+  `fetch-depth: 0` checkout. `--shard k/n` (0-based) keeps the files at
+  positions k, k+n... of the sorted list, so a matrix of n jobs splits one run;
+  every shard still runs the whole project's coverage, because any test may
+  cover any file, which is why sharding CRAP saves only the scoring time.
+  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suite
+  `python3 .github/tests/test_quality_shard.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
