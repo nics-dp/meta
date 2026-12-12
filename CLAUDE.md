@@ -176,7 +176,8 @@ before changing any of these; the mechanism is in the code, the history in
   fails the atom rather than scoring everything as uncovered. On a pull request
   they take only the files added or modified since the base ref, which needs a
   `fetch-depth: 0` checkout. `--shard k/n` (0-based) keeps the files at
-  positions k, k+n... of the sorted list, so a matrix of n jobs splits one run;
+  positions k, k+n... of the sorted list, a repeated name counted once, so a
+  matrix of n jobs splits one run;
   every shard still runs the whole project's coverage, because any test may
   cover any file, which is why sharding CRAP saves only the scoring time.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suite

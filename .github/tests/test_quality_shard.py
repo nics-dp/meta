@@ -10,8 +10,8 @@ coverage run; for node: a stub bunx writes the
 LCOV report vitest would.
 
 lib/quality-tools: a shard spec is k/n with 0 <= k < n, anything else is an
-error; the shards of one n are disjoint, cover every file once and do not
-depend on the order the files came in. Each atom: a shard hands the tool only
+error; the shards of one n are disjoint, cover every file once (a repeated
+name too) and do not depend on the order the files came in. Each atom: a shard hands the tool only
 its share of the sorted list, named files and listed files alike, and titles
 its job summary with the shard; a shard left with no file passes without
 running tests or the tool; a bad spec stops the atom before any work; a
@@ -118,6 +118,18 @@ class ShardHelperTest(unittest.TestCase):
                 # Same answer whatever order the files were given in.
                 again = [self.select(f"{k}/{n}", list(reversed(files))) for k in range(n)]
                 self.assertEqual(shards, again)
+
+    def test_repeated_name_lands_in_one_shard(self):
+        files = ["a.py", "a.py", "b.py", "./c.py", "c.py", "a.py"]
+        names = {"a.py", "b.py", "./c.py", "c.py"}
+        for n in range(1, 5):
+            with self.subTest(n=n):
+                shards = [self.select(f"{k}/{n}", files) for k in range(n)]
+                flat = [f for s in shards for f in s]
+                self.assertEqual(set(flat), names)
+                self.assertEqual(len(flat), len(set(flat)), "no name in two shards")
+        r = bash(self.SELECT.replace(">/dev/null", ""), str(LIB), "0/2", *files)
+        self.assertIn("shard 0/2 keeps 2 of 4 file(s)", r.stdout)
 
     def test_round_robin_over_bytewise_order(self):
         files = ["b.go", "a.go", "c.go", "B.go", "d.go"]
