@@ -97,7 +97,7 @@ regexTarget = "secret"
 regexes = [ '''^adminPass@nics\.dcf$''' ]
 
 [[allowlists]]
-description = "user:pass@host doc-example URI in the CLI clients (access-cli, platform-cli) and in dcf-access's password-recovery HTTPS-gate contract table. condition=AND: the value is only allowlisted inside those files"
+description = "user:pass@host doc-example URI in the CLI clients (dcf-access cli/, platform-cli) and in dcf-access's password-recovery HTTPS-gate contract table. condition=AND: the value is only allowlisted inside those files"
 condition = "AND"
 paths = [
   '''(^|/)pkg/api/client\.go$''',
