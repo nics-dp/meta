@@ -99,6 +99,59 @@ quality_node_sources() {
   printf '%s\n' "$files" | awk 'NF && !/(^|\/)(node_modules|dist|__tests__|tests?)\// && !/\.(test|spec)\.[cm]?[jt]sx?$/ && !/\.d\.[cm]?ts$/ && !/(^|\/)[^\/]*\.config\.[cm]?[jt]s$/'
 }
 
+# quality_shard_parse <atom> [<k/n>]: read an atom's --shard value into
+# QUALITY_SHARD (as given), QUALITY_SHARD_K and QUALITY_SHARD_N. Shards are
+# 0-based, so 0/4 to 3/4 together cover every file once; a CI matrix of n jobs
+# passes one each. An empty value leaves the atom unsharded. Anything but k/n
+# with 0 <= k < n (at most four digits each) is an error, not a silent full run.
+QUALITY_SHARD=""
+QUALITY_SHARD_K=0
+QUALITY_SHARD_N=1
+quality_shard_parse() {
+  local spec=${2:-} re='^([0-9]{1,4})/([0-9]{1,4})$' k n
+  [ -n "$spec" ] || return 0
+  if [[ "$spec" =~ $re ]]; then
+    k=$((10#${BASH_REMATCH[1]}))
+    n=$((10#${BASH_REMATCH[2]}))
+    if [ "$n" -ge 1 ] && [ "$k" -lt "$n" ]; then
+      QUALITY_SHARD=$spec
+      QUALITY_SHARD_K=$k
+      QUALITY_SHARD_N=$n
+      return 0
+    fi
+  fi
+  echo "$1: --shard must be k/n with 0 <= k < n (0-based), got '$spec'" >&2
+  return 1
+}
+
+# quality_shard_files <atom>: under --shard, cut the caller's global `files`
+# array down to this shard's share and say how many it keeps. The list is
+# sorted bytewise first, with a repeated name kept once, so every shard sees
+# the same order whatever order the files were named or listed in and no file
+# lands in two shards. The shard keeps the files whose 0-based position i has
+# i % n == k: a round robin, so the files of one directory spread over the
+# shards instead of landing in one. The caller has already handled an empty
+# list; a shard that keeps none is the caller's to report.
+quality_shard_files() {
+  [ -n "$QUALITY_SHARD" ] || return 0
+  local sorted total list f
+  sorted=$(printf '%s\n' "${files[@]}" | awk 'NF' | LC_ALL=C sort -u) || return 1
+  total=$(printf '%s' "$sorted" | awk 'END { print NR }')
+  list=$(printf '%s\n' "$sorted" \
+    | awk -v k="$QUALITY_SHARD_K" -v n="$QUALITY_SHARD_N" '(NR - 1) % n == k') || return 1
+  files=()
+  while IFS= read -r f; do
+    [ -n "$f" ] && files+=("$f")
+  done <<< "$list"
+  echo "$1: shard $QUALITY_SHARD keeps ${#files[@]} of $total file(s)"
+}
+
+# quality_shard_label: " (shard k/n)" under --shard, else nothing; appended to
+# the job-summary titles so the reports of one matrix tell their shards apart.
+quality_shard_label() {
+  [ -z "$QUALITY_SHARD" ] || printf ' (shard %s)' "$QUALITY_SHARD"
+}
+
 # quality_aside <file>... / quality_restore: crapper merges every report it
 # finds at fixed paths (Go profiles at the module root and under
 # target/coverage; LCOV under target/coverage/ and coverage/, a later file
@@ -577,7 +630,7 @@ quality_crap_score() {
   report=$(mktemp)
   quality_crapper --use-existing-coverage --threshold "$threshold" "$@" > "$report" || status=$?
   cat "$report"
-  quality_summary "CRAP (threshold $threshold$scope)" "$report"
+  quality_summary "CRAP (threshold $threshold$scope)$(quality_shard_label)" "$report"
   rm -f "$report"
   if [ "$status" -eq 2 ] && [ "${usage_report_only:-false}" = "true" ]; then
     echo "$atom: worst score above $threshold (report only)"
