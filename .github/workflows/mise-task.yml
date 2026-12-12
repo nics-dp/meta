@@ -22,6 +22,23 @@
 #         ci_read_app_private_key: ${{ secrets.CI_READ_APP_PRIVATE_KEY }}
 #       # client-id is read from the CI_READ_APP_CLIENT_ID org variable (auto-available in
 #       # reusable workflows, no passing needed).
+#
+# A quality atom that takes --shard k/n (go:mutate, go:crap and their py:/node:
+# siblings) splits over a matrix the same way, one job per shard:
+#   jobs:
+#     mutation:
+#       name: Go Mutation ${{ matrix.shard }}/${{ matrix.shards }}
+#       strategy:
+#         fail-fast: false
+#         matrix:
+#           shards: [4]           # the total, written once
+#           shard: [0, 1, 2, 3]   # 0 to shards - 1
+#       uses: nics-dp/meta/.github/workflows/mise-task.yml@main
+#       with:
+#         name: Go Mutation ${{ matrix.shard }}/${{ matrix.shards }}
+#         task: go:mutate --shard ${{ matrix.shard }}/${{ matrix.shards }}
+#         fetch-depth: 0
+#         timeout_minutes: 90
 
 name: mise-task
 
@@ -57,6 +74,11 @@ on:
         required: false
         type: boolean
         default: false
+      timeout_minutes:
+        description: "Job timeout in minutes (default GitHub's own job limit); a sharded matrix sets one well below it, so a stuck shard stops early"
+        required: false
+        type: number
+        default: 360
     secrets:
       ci_read_app_private_key:
         required: false
@@ -70,6 +92,7 @@ jobs:
     name: ${{ inputs.name != '' && inputs.name || inputs.task }}
     if: ${{ !inputs.pull_request_only || github.event_name == 'pull_request' }}
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     defaults:
       run:
         # Every run block uses Bash syntax, and runs_on may select a Windows runner.
