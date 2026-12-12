@@ -47,7 +47,7 @@ description: Review pull requests in this repository for concrete defects and re
    GitHub MCP server (`get_file_contents`, `search_code` on `nics-dp/<repo>`)
    for every repository, including `libdcf`, `ZenQuery`, `dcf-platform`,
    `dcf-platform-web`, `dcf-platform-cli`, `dcf-proxy`, `dcf-access`,
-   `dcf-access-web`, `dcf-access-cli`, `dcf-catalog`, `dcf-service`,
+   `dcf-catalog`, `dcf-service`,
    `dcf-synth`, `dcf-mcp`, `otel-bundle`, `dcf-local-env`, `dcf-smoke`,
    `dcf-autoCICD`, `dcf-cloud-env`, `dcf-db-cfg`,
    `dcf-cfg-templates` and `dcf-claude-plugins`. Read a consumer at its `dev`
