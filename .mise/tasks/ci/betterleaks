@@ -50,7 +50,7 @@ set -euo pipefail
 # doc-example URI, scoped with condition = "AND" to the files that show it;
 # message-catalog copy, scoped with condition = "AND" to locales/*.toml values
 # that contain whitespace; and the GHAS-dismissed dev-only placeholder token in
-# dcf-platform-cli.
+# the dcf-platform CLI (cli/).
 #
 # The config is written to a temp file and passed via --config; it cannot sit as
 # a sibling .toml under .mise/tasks/ because mise would mis-parse it as a task
@@ -82,7 +82,7 @@ paths = [
 ]
 
 [[allowlists]]
-description = "dcf-platform-cli dev-only defaultAccessToken (GHAS-dismissed)"
+description = "dcf-platform CLI (cli/) dev-only defaultAccessToken (GHAS-dismissed)"
 regexTarget = "match"
 regexes = [ '''ds-RVNFZVlGT2hhZlNtT2JOVg''' ]
 
