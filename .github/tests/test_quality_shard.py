@@ -11,9 +11,10 @@ LCOV report vitest would.
 
 lib/quality-tools: a shard spec is k/n with 0 <= k < n, anything else is an
 error; the shards of one n are disjoint, cover every file once (a repeated
-name too) and do not depend on the order the files came in. Each atom: a shard hands the tool only
-its share of the sorted list, named files and listed files alike, and titles
-its job summary with the shard; a shard left with no file passes without
+name too) and do not depend on the order the files came in. Each atom: a
+shard hands the tool only its share of the sorted list, named files and
+listed files alike, and titles its job summary with the shard; a shard left
+with no file passes without
 running tests or the tool; a bad spec stops the atom before any work; a
 surviving mutant fails only the shard that holds its file; a shard that
 mutates still writes the whole project's coverage first. Every atom declares
