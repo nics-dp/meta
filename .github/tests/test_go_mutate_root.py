@@ -15,7 +15,9 @@ are spelled (x//y, ../<project>/x, an absolute path), even with CDPATH
 exported, and a file outside the project directory or in a missing directory
 stops the atom; from the module root they are passed as spelled. A go:embed
 package is skipped without calling mutator. A profile left at the module root
-is set aside while mutator runs and put back afterwards.
+is set aside while mutator runs and put back afterwards. Under --shard the
+files are cut after they are normalized, so every spelling lands in the same
+shard.
 """
 
 import os
@@ -90,7 +92,7 @@ class GoMutateRootTest(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("GO_TEST_", "GO_COVERPKG", "GITHUB_"))
+            if not k.startswith(("GO_TEST_", "GO_COVERPKG", "GITHUB_", "usage_"))
         }
         env.update(
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -197,6 +199,20 @@ class GoMutateRootTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
                 self.assertFalse(self.log.exists(), "mutator must not run")
+
+    def test_shard_cuts_the_normalized_names(self):
+        project, coverpkg = self.project("backend")
+        other = project / "internal/zed"
+        other.mkdir(parents=True)
+        (other / "zed.go").write_text("package zed\n\n// Z returns 1.\nfunc Z() int { return 1 }\n")
+        # Spelled as given, "./internal//zed/zed.go" sorts first; normalized,
+        # internal/calc/calc.go does, so shard 0/2 takes calc in every spelling.
+        names = "./internal//zed/zed.go internal/calc/calc.go"
+        _, args = self.run_atom(project, coverpkg, usage_files=names, usage_shard="0/2")
+        self.assertEqual(args[args.index("--root") + 1], str(self.repo))
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+        _, args = self.run_atom(project, coverpkg, usage_files=names, usage_shard="1/2")
+        self.assertEqual(args[-1], "backend/internal/zed/zed.go")
 
     def test_file_in_a_missing_directory_stops_the_atom(self):
         project, coverpkg = self.project("backend")

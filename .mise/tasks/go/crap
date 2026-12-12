@@ -7,6 +7,7 @@
 #USAGE flag "--threshold <n>" help="Fail when the worst CRAP score is above n" default="30"
 #USAGE flag "--all" help="Score every Go source file, not only a pull request's changes"
 #USAGE flag "--report-only" help="Report the scores and exit 0 whatever they are"
+#USAGE flag "--shard <shard>" help="Score only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # CRAP = CC^2 * (1 - coverage)^3 + CC per function (crapper). Coverage comes
 # from go:test's own run (lib/quality-tools quality_go_coverage), not from
@@ -18,12 +19,21 @@
 # fetch-depth: 0) and exits 0 without running tests when there are none.
 # --all scores the whole module; --report-only turns the threshold into a
 # report, for a module whose existing functions still exceed it.
+#
+# --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
+# (lib/quality-tools quality_shard_files), so n jobs split the scoring.
+# Coverage is not split: each shard runs the whole suite, because any test may
+# cover any file, so sharding saves only crapper's scoring time. A shard left
+# with no file passes without running tests.
 
 set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/go-env"
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/quality-tools"
+
+# shellcheck disable=SC2154
+quality_shard_parse go:crap "${usage_shard:-}" || exit 2
 
 # shellcheck disable=SC2154
 threshold="${usage_threshold:-30}"
@@ -44,6 +54,12 @@ done <<< "$list"
 
 if [ "${#files[@]}" -eq 0 ]; then
   echo "go:crap: no Go source files to score${base:+ (none changed since $base)}"
+  exit 0
+fi
+
+quality_shard_files go:crap || exit 2
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "go:crap: shard $QUALITY_SHARD has no Go source file to score"
   exit 0
 fi
 
