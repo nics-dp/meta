@@ -246,6 +246,7 @@ jobs:
 | `fetch-depth`     | number  | `1`              | git fetch depth                                               |
 | `private-modules` | boolean | `false`          | 啟用 ci-read App token git config for private modules         |
 | `pull_request_only` | boolean | `false`        | 只在 `pull_request` 事件執行，其他事件整個 job skip（PR gate 專用，push 時的結果由其他 workflow 提供） |
+| `timeout_minutes` | number  | `360`            | job 的 `timeout-minutes`（預設同 GitHub 的 job 上限）；分 shard 的 matrix 設得遠低於上限，卡住的 shard 提早停 |
 
 App 認證（nics-dp-ci-read，用於 `private-modules=true`）：client-id 由 org **變數** `CI_READ_APP_CLIENT_ID` 提供（reusable workflow 經 `vars` context 自動取得，毋須傳遞）；caller 僅需以 secret 傳 `ci_read_app_private_key`（org secret `CI_READ_APP_PRIVATE_KEY`）。legacy `ci_read_app_id` 輸入已移除（不再宣告,請勿再傳）。
 

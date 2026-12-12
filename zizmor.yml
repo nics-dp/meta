@@ -16,8 +16,8 @@ rules:
       - image-release.yml:232
       - lib-dead-code.yml:54
       - license-inventory.yml:45
-      - mise-task.yml:124
-      - mise-task.yml:128
+      - mise-task.yml:147
+      - mise-task.yml:151
       - pr-issue-check.yml:247
       - sbom-source.yml:56
       - sbom-source.yml:60
