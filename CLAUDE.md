@@ -146,6 +146,11 @@ before changing any of these; the mechanism is in the code, the history in
   dependents still run, and `doctor:go-vendor` checks with `GOWORK=off`.
   → `.mise/tasks/lib/go-workspace`; regression suite
   `python3 .github/tests/test_go_workspace.py`.
+- `lib/go-version` stamps `VERSION` from release tags only (`v<digit>…`): a
+  monorepo keeps the project-prefixed tags (`cli/v*`, `frontend/v*`) of the
+  repositories it absorbed, and `git describe` would pick one whenever it is
+  nearer. → the header of `.mise/tasks/lib/go-version`; regression suite
+  `python3 .github/tests/test_go_version.py`.
 - `go:workspace` writes a `go.work` outside every module's parent chain
   (default `<root>/.go-workspace/go.work`) and refuses an `--out` the go
   command would find by walking up from a joined module; it takes effect only
