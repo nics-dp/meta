@@ -126,15 +126,18 @@ quality_shard_parse() {
 
 # quality_shard_files <atom>: under --shard, cut the caller's global `files`
 # array down to this shard's share and say how many it keeps. The list is
-# sorted bytewise first, so every shard sees the same order whatever order the
-# files were named or listed in, and the shard keeps the files whose 0-based
-# position i has i % n == k: a round robin, so the files of one directory
-# spread over the shards instead of landing in one. The caller has already
-# handled an empty list; a shard that keeps none is the caller's to report.
+# sorted bytewise first, with a repeated name kept once, so every shard sees
+# the same order whatever order the files were named or listed in and no file
+# lands in two shards. The shard keeps the files whose 0-based position i has
+# i % n == k: a round robin, so the files of one directory spread over the
+# shards instead of landing in one. The caller has already handled an empty
+# list; a shard that keeps none is the caller's to report.
 quality_shard_files() {
   [ -n "$QUALITY_SHARD" ] || return 0
-  local total=${#files[@]} list f
-  list=$(printf '%s\n' "${files[@]}" | awk 'NF' | LC_ALL=C sort \
+  local sorted total list f
+  sorted=$(printf '%s\n' "${files[@]}" | awk 'NF' | LC_ALL=C sort -u) || return 1
+  total=$(printf '%s' "$sorted" | awk 'END { print NR }')
+  list=$(printf '%s\n' "$sorted" \
     | awk -v k="$QUALITY_SHARD_K" -v n="$QUALITY_SHARD_N" '(NR - 1) % n == k') || return 1
   files=()
   while IFS= read -r f; do
