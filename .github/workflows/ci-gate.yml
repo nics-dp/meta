@@ -1,0 +1,146 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: CI Gate
+
+# One required status check per repository. A ruleset can only require checks
+# that report on every pull request, and a workflow with a workflow-level
+# `paths:` filter reports nothing when it does not run, so a repository's CI
+# needs a single entry workflow without `paths:` that decides per job whether
+# it runs and ends with this gate. The gate reads the result of every job the
+# caller's gate job `needs` and passes only when each one either succeeded or
+# was skipped on purpose.
+#
+# Rules:
+#   - failure or cancelled fails the gate.
+#   - skipped passes only for a job the caller lists in `planned` as false:
+#     the job was not meant to run on this change (a path decision, an event
+#     the job does not handle). A skip of any other job fails the gate, which
+#     catches a job skipped because a job it needs failed.
+#   - every job in `planned` must also be in `needs`, so a renamed or removed
+#     job is not waved through by a stale entry.
+#   - `needs` may be empty only with `allow-empty: true`, for a repository
+#     that has nothing to check yet.
+#
+# The check run is named `<caller job name> / ci-gate`; with the caller below
+# it is `ci-gate / ci-gate`, and that is the context the org ruleset requires.
+#
+# Caller example (.github/workflows/ci.yml in a consumer repo):
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main, dev]
+#   jobs:
+#     changes:
+#       runs-on: ubuntu-latest
+#       outputs:
+#         backend: ${{ steps.filter.outputs.backend }}
+#       steps: ...                      # sets backend=true|false
+#     backend:
+#       needs: changes
+#       if: needs.changes.outputs.backend == 'true'
+#       uses: ./.github/workflows/backend.yml
+#     ci-gate:
+#       if: always()
+#       needs: [changes, backend]
+#       uses: nics-dp/meta/.github/workflows/ci-gate.yml@main
+#       with:
+#         needs: ${{ toJSON(needs) }}
+#         planned: >-
+#           {"backend": ${{ needs.changes.outputs.backend == 'true' }}}
+#
+# The `== 'true'` comparison renders a JSON boolean even when `changes` failed
+# and left the output empty; the gate then fails on `changes` itself.
+#
+# `if: always()` on the caller's gate job is required: without it the gate is
+# itself skipped when a job it needs fails, and a skipped required check
+# counts as passing. List every job of the entry workflow in the gate's
+# `needs`. A job that only runs after a path-skipped job (it `needs` that job)
+# is skipped with it, so give it the same `planned` value.
+
+on:
+  workflow_call:
+    inputs:
+      needs:
+        description: "The caller's `toJSON(needs)`."
+        type: string
+        required: true
+      planned:
+        description: >-
+          JSON object mapping a job id to whether the job was meant to run on
+          this event (true) or was left out on purpose (false). Values must be
+          JSON booleans. Jobs not listed must succeed.
+        type: string
+        default: "{}"
+      allow-empty:
+        description: Pass when `needs` is empty (a repository with no checks yet).
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate job results
+        env:
+          GATE_NEEDS: ${{ inputs.needs }}
+          GATE_PLANNED: ${{ inputs.planned }}
+          GATE_ALLOW_EMPTY: ${{ inputs.allow-empty }}
+        run: |
+          python3 -I - <<'GATE_PY'
+          import json
+          import os
+          import sys
+
+          def load(name):
+              try:
+                  value = json.loads(os.environ[name])
+              except json.JSONDecodeError as err:
+                  sys.exit(f"::error::{name} is not valid JSON: {err}")
+              if not isinstance(value, dict):
+                  sys.exit(f"::error::{name} must be a JSON object")
+              return value
+
+          needs = load("GATE_NEEDS")
+          planned = load("GATE_PLANNED")
+          errors = []
+          for job, want in sorted(planned.items()):
+              if not isinstance(want, bool):
+                  errors.append(f"planned[{job}] must be true or false, got {want!r}")
+              if job not in needs:
+                  errors.append(f"planned names {job}, which the gate job does not need")
+          if not needs and os.environ["GATE_ALLOW_EMPTY"] != "true":
+              errors.append("the gate job needs no jobs; set allow-empty: true if that is intended")
+
+          rows = []
+          for job, info in sorted(needs.items()):
+              result = info.get("result") if isinstance(info, dict) else None
+              want = planned.get(job, True)
+              if result == "success":
+                  verdict = "ok"
+              elif result == "skipped" and want is False:
+                  verdict = "ok (not planned)"
+              elif result == "skipped":
+                  verdict = "FAIL: skipped but planned to run"
+              else:
+                  verdict = f"FAIL: {result}"
+              if verdict.startswith("FAIL"):
+                  errors.append(f"{job}: {verdict[6:]}")
+              rows.append(f"| `{job}` | {result} | {want} | {verdict} |")
+
+          summary = ["## CI gate", "", "| job | result | planned | verdict |", "|---|---|---|---|", *rows]
+          if errors:
+              summary += ["", "**Failed:**", *(f"- {e}" for e in errors)]
+          path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if path:
+              with open(path, "a", encoding="utf-8") as out:
+                  out.write("\n".join(summary) + "\n")
+          for e in errors:
+              print(f"::error::{e}")
+          if errors:
+              sys.exit(1)
+          print(f"ci-gate: {len(needs)} job(s) passed")
+          GATE_PY
