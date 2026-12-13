@@ -524,6 +524,8 @@ jobs:
           persist-credentials: false
       - name: Test the gate's evaluation step
         run: python3 -I -B .github/tests/test_ci_gate.py -v
+      - name: Test the change detection step
+        run: python3 -I -B .github/tests/test_ci_changes.py -v
 
   # The required check. Every other job of this workflow is listed in needs; a job
   # whose `if:` leaves it out on this event is planned false with the same condition.

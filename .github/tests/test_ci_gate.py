@@ -128,6 +128,15 @@ class GateTest(unittest.TestCase):
     def test_missing_result_fails(self):
         self.assertFailsWith("backend: None", json.dumps({"backend": {}}))
 
+    def test_empty_planned_reads_as_no_plan(self):
+        # ci-changes failed: its output is empty, the blocks it controls skip.
+        code, out, _ = self.run_gate(
+            results(changes="failure", backend="skipped"), planned=""
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("changes: failure", out)
+        self.assertIn("backend: skipped but planned to run", out)
+
     def test_empty_needs_fails_by_default(self):
         self.assertFailsWith("needs no jobs", "{}")
 
