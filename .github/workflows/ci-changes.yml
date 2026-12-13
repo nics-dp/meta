@@ -130,9 +130,14 @@ jobs:
                       i += 2
                       continue
                   if c == "*":
-                      if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
+                      if (
+                          pattern.startswith("**/", i)
+                          and (i == 0 or pattern[i - 1] == "/")
+                          and pattern[i + 3 : i + 4] not in ("?", "+")
+                      ):
                           # A whole `**/` segment also matches zero directories:
-                          # `docs/**/*.md` matches docs/README.md.
+                          # `docs/**/*.md` matches docs/README.md. A `?` or `+` right
+                          # after it quantifies the `/`, so that case stays `.*/`.
                           out.append("(?:.*/)?")
                           i += 3
                       elif pattern.startswith("**", i):

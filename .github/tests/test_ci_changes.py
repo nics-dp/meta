@@ -125,6 +125,12 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(self.detect({"x": ["a**/b"]}, "ab"), {"x": False})
         self.assertEqual(self.detect({"x": ["backend/**/*.go"]}, "backendx/main.go"), {"x": False})
 
+    def test_quantifier_after_double_star_segment_applies_to_the_slash(self):
+        # `?` and `+` quantify the preceding character, here the `/` of `**/`.
+        self.assertEqual(self.detect({"x": ["src/**/?x"]}, "src/ax"), {"x": True})
+        self.assertEqual(self.detect({"x": ["**/+x"]}, "x"), {"x": False})
+        self.assertEqual(self.detect({"x": ["**/+x"]}, "a//x"), {"x": True})
+
     def test_double_star_matches_a_newline_in_a_path(self):
         self.assertEqual(self.detect({"x": ["backend/**"]}, "backend/a\nb.go"), {"x": True})
 
