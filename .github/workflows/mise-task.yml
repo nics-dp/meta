@@ -148,13 +148,15 @@ jobs:
     steps:
       # Mint a nics-dp-ci-read App token for private module access, but only when this
       # run actually needs private modules. The client-id comes from the CI_READ_APP_CLIENT_ID org variable.
-      # An empty repository list would make the token below cover the whole org.
+      # An empty repository list would make the token below cover the whole org. The
+      # action splits the list on commas and newlines and drops empty items, so a list
+      # of only separators counts as empty too.
       - name: Setup | Check private-module repos
         if: ${{ inputs.private-modules }}
         env:
           REPOS: ${{ inputs.private-module-repos }}
         run: |
-          if [ -z "${REPOS//[[:space:]]/}" ]; then
+          if [ -z "${REPOS//[[:space:],]/}" ]; then
             echo "::error::private-modules=true needs a non-empty private-module-repos"
             exit 1
           fi
