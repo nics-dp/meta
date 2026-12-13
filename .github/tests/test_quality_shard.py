@@ -184,6 +184,9 @@ class AtomShardTest(unittest.TestCase):
             GITHUB_STEP_SUMMARY=str(self.summary),
             GOWORK="off",
             GOFLAGS="",
+            # Preset revisions skip quality_resolve_heads' network lookup.
+            QUALITY_CRAPPER_REV="0" * 40,
+            QUALITY_MUTATOR_REV="0" * 40,
         )
         env.update(extra)
         result = subprocess.run(

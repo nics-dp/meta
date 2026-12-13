@@ -2,10 +2,10 @@
 # Sourced helper for the CRAP and mutation atoms (go:, py:, node: crap and
 # mutate). Runs crapper and mutator from the head of their default branch
 # through uvx, so no checkout, venv or pip is left in the consumer repository.
-# Neither project publishes releases and no commit is pinned, so a run takes
-# whatever the default branch holds when uv resolves it. mutator imports
-# crapper for function names, so its environment carries crapper from the same
-# default branch.
+# Neither project publishes releases and no commit is pinned in this repository:
+# each run resolves the default-branch head once, logs it and installs from it
+# (quality_resolve_heads). mutator imports crapper for function names, so its
+# environment carries crapper at the same resolved commit.
 #
 # Callers declare uv in their own `#MISE tools=` header.
 #
@@ -23,18 +23,49 @@ QUALITY_PYTHON="3.13"
 # import against 2.x.
 QUALITY_TREE_SITTER="tree-sitter-language-pack<2"
 
+# quality_resolve_heads: resolve the head of each tool's default branch once
+# per run, print it so the job log records which commit ran, and export it so
+# every later call (and child process) installs from that same commit. A
+# caller may preset QUALITY_CRAPPER_REV and QUALITY_MUTATOR_REV to skip the
+# lookup; the tests do, so they never reach the network.
+quality_resolve_heads() {
+  local name url sha
+  for name in crapper mutator; do
+    url="https://github.com/unclebob/${name}"
+    case "$name" in
+      crapper) sha="${QUALITY_CRAPPER_REV:-}" ;;
+      mutator) sha="${QUALITY_MUTATOR_REV:-}" ;;
+    esac
+    if [ -z "$sha" ]; then
+      sha="$(git ls-remote "$url" HEAD)" || sha=""
+      sha="${sha%%[[:space:]]*}"
+      if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "quality-tools: cannot resolve the default-branch head of $url" >&2
+        return 1
+      fi
+      echo "quality-tools: ${name} at ${sha} (head of ${url})" >&2
+    fi
+    case "$name" in
+      crapper) export QUALITY_CRAPPER_REV="$sha" ;;
+      mutator) export QUALITY_MUTATOR_REV="$sha" ;;
+    esac
+  done
+}
+
 quality_crapper() {
+  quality_resolve_heads || return 1
   uvx --quiet --python "$QUALITY_PYTHON" \
-    --from "git+https://github.com/unclebob/crapper" \
+    --from "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
     --with "$QUALITY_TREE_SITTER" \
     crapper "$@"
 }
 
 quality_mutator() {
+  quality_resolve_heads || return 1
   uvx --quiet --python "$QUALITY_PYTHON" \
-    --with "git+https://github.com/unclebob/crapper" \
+    --with "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
     --with "$QUALITY_TREE_SITTER" \
-    --from "git+https://github.com/unclebob/mutator" \
+    --from "git+https://github.com/unclebob/mutator@${QUALITY_MUTATOR_REV}" \
     mutator "$@"
 }
 

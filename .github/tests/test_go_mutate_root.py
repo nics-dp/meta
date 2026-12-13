@@ -101,6 +101,9 @@ class GoMutateRootTest(unittest.TestCase):
             GOFLAGS="",
             GO_COVERPKG=coverpkg,
             usage_files="internal/calc/calc.go",
+            # Preset revisions skip quality_resolve_heads' network lookup.
+            QUALITY_CRAPPER_REV="0" * 40,
+            QUALITY_MUTATOR_REV="0" * 40,
         )
         env.update(extra)
         result = subprocess.run(
