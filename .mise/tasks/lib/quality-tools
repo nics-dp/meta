@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Sourced helper for the CRAP and mutation atoms (go:, py:, node: crap and
-# mutate). Runs crapper and mutator at pinned commits through uvx, so no
-# checkout, venv or pip is left in the consumer repository. Neither project
-# publishes releases, so the pins are commit SHAs; the "unclebob quality tools"
-# custom manager in renovate.json moves them. mutator imports crapper for
-# function names, so its environment carries crapper at the same pin.
+# mutate). Runs crapper and mutator from the head of their default branch
+# through uvx, so no checkout, venv or pip is left in the consumer repository.
+# Neither project publishes releases and no commit is pinned in this repository:
+# each run resolves the default-branch head once, logs it and installs from it
+# (quality_resolve_heads). mutator imports crapper for function names, so its
+# environment carries crapper at the same resolved commit.
 #
 # Callers declare uv in their own `#MISE tools=` header.
 #
@@ -13,29 +14,71 @@
 # commands mutator runs; the atoms that source this file do without it.
 unset CDPATH
 
-QUALITY_CRAPPER_REF="c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" # renovate: https://github.com/unclebob/crapper branch=master
-QUALITY_MUTATOR_REF="0136cf555797f1c9552388c40207eb2f13af9535" # renovate: https://github.com/unclebob/mutator branch=main
 QUALITY_PYTHON="3.13"
 
-# crapper imports `download` from tree-sitter-language-pack, and no pin above
+# crapper imports `download` from tree-sitter-language-pack, and nothing above
 # bounds that package. 2.0.0 has no `download`, so an unconstrained resolution
 # picks it and every run that parses a source file ends in an ImportError.
-# Both environments carry this cap instead; re-check it when a pin above moves
-# and lift it once the pinned crapper and mutator import against 2.x.
+# Both environments carry this cap instead; lift it once crapper and mutator
+# import against 2.x.
 QUALITY_TREE_SITTER="tree-sitter-language-pack<2"
 
+# quality_resolve_heads: resolve the head of each tool's default branch once
+# per process, print which commit runs, and export it so every later call
+# (and child process) installs from that same commit. A caller may preset
+# QUALITY_CRAPPER_REV and QUALITY_MUTATOR_REV, for example a workflow that
+# resolves once and hands the same commits to every shard; the tests do, so
+# they never reach the network. A failed lookup is remembered, so later calls
+# fail at once instead of retrying the network for every file. The lookup
+# never prompts and gives up on a stalled transfer.
+QUALITY_HEADS_STATE=""
+quality_resolve_heads() {
+  case "$QUALITY_HEADS_STATE" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  local name url sha source
+  for name in crapper mutator; do
+    url="https://github.com/unclebob/${name}"
+    case "$name" in
+      crapper) sha="${QUALITY_CRAPPER_REV:-}" ;;
+      mutator) sha="${QUALITY_MUTATOR_REV:-}" ;;
+    esac
+    source="preset"
+    if [ -z "$sha" ]; then
+      source="head of ${url}"
+      sha="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+        ls-remote "$url" HEAD)" || sha=""
+      sha="${sha%%[[:space:]]*}"
+    fi
+    if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "quality-tools: cannot resolve a commit for ${name} (${source})" >&2
+      QUALITY_HEADS_STATE="failed"
+      return 1
+    fi
+    echo "quality-tools: ${name} at ${sha} (${source})" >&2
+    case "$name" in
+      crapper) export QUALITY_CRAPPER_REV="$sha" ;;
+      mutator) export QUALITY_MUTATOR_REV="$sha" ;;
+    esac
+  done
+  QUALITY_HEADS_STATE="ok"
+}
+
 quality_crapper() {
+  quality_resolve_heads || return 1
   uvx --quiet --python "$QUALITY_PYTHON" \
-    --from "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REF}" \
+    --from "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
     --with "$QUALITY_TREE_SITTER" \
     crapper "$@"
 }
 
 quality_mutator() {
+  quality_resolve_heads || return 1
   uvx --quiet --python "$QUALITY_PYTHON" \
-    --with "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REF}" \
+    --with "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
     --with "$QUALITY_TREE_SITTER" \
-    --from "git+https://github.com/unclebob/mutator@${QUALITY_MUTATOR_REF}" \
+    --from "git+https://github.com/unclebob/mutator@${QUALITY_MUTATOR_REV}" \
     mutator "$@"
 }
 
@@ -364,9 +407,8 @@ quality_node_coverage() {
 # quality_go_expand_tests <dir> <mod> <pattern>: the package directories
 # matching <pattern> that hold a test file (TestGoFiles or XTestGoFiles),
 # listed from <dir> with GOWORK=off, -mod=<mod> and GO_TEST_TAGS, printed one
-# per line as ./-relative paths. mutator's worker (QUALITY_MUTATOR_REF,
-# src/mutator/workers.py) gives the mutated file's own path a real directory
-# and symlinks every sibling, so a dir-walking pattern like ./... silently
+# per line as ./-relative paths. mutator's worker gives the mutated file's
+# own path a real directory and symlinks every sibling, so a dir-walking pattern like ./... silently
 # matches no test files there (go test exits 0 on "no test files", which
 # mutator reads as a survived mutant); a worker still runs a test through an
 # explicit directory argument, because that one path is followed rather than

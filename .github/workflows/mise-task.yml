@@ -69,6 +69,13 @@ on:
         required: false
         type: boolean
         default: false
+      private-module-repos:
+        description: "Newline-separated nics-dp repositories the private-module token may read (contents:read only)"
+        required: false
+        type: string
+        default: |
+          libdcf
+          ZenQuery
       pull_request_only:
         description: "Run only on pull_request events and skip the job on every other event (a pull-request gate whose push-time result comes from another workflow)"
         required: false
@@ -141,6 +148,19 @@ jobs:
     steps:
       # Mint a nics-dp-ci-read App token for private module access, but only when this
       # run actually needs private modules. The client-id comes from the CI_READ_APP_CLIENT_ID org variable.
+      # An empty repository list would make the token below cover the whole org. The
+      # action splits the list on commas and newlines and drops empty items, so a list
+      # of only separators counts as empty too.
+      - name: Setup | Check private-module repos
+        if: ${{ inputs.private-modules }}
+        env:
+          REPOS: ${{ inputs.private-module-repos }}
+        run: |
+          if [ -z "${REPOS//[[:space:],]/}" ]; then
+            echo "::error::private-modules=true needs a non-empty private-module-repos"
+            exit 1
+          fi
+
       - name: Setup | Mint private-module token
         id: priv-token
         if: ${{ env.HAS_CI_APP == 'true' && inputs.private-modules && env.UNTRUSTED_TRIGGER != 'true' }}
@@ -149,6 +169,11 @@ jobs:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
           owner: ${{ github.repository_owner }}
+          # Least privilege: only the private Go module repositories, contents:read.
+          # Every later step of this job can read the token (it goes into the job's
+          # gitconfig), including third-party tools the atoms install at run time.
+          repositories: ${{ inputs.private-module-repos }}
+          permission-contents: read
 
       - name: Configure job-local git
         env:
