@@ -10,7 +10,8 @@ name: CI Changes
 #
 # `filters` maps a name to a list of patterns with the semantics of GitHub's
 # `on.<push|pull_request>.paths`: `*` matches within one path segment, `**`
-# matches across segments, `?` and `+` make the preceding character optional
+# matches across segments (a whole `**/` segment also matches no directory, so
+# `docs/**/*.md` matches docs/README.md), `?` and `+` make the preceding character optional
 # or repeatable, `[]` is a class of letters and digits, `\` escapes the next
 # character, and a leading `!` excludes a path a previous pattern included.
 # Patterns are checked in order; the last one that matches a path decides it.
@@ -129,7 +130,12 @@ jobs:
                       i += 2
                       continue
                   if c == "*":
-                      if pattern.startswith("**", i):
+                      if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
+                          # A whole `**/` segment also matches zero directories:
+                          # `docs/**/*.md` matches docs/README.md.
+                          out.append("(?:.*/)?")
+                          i += 3
+                      elif pattern.startswith("**", i):
                           out.append(".*")
                           i += 2
                       else:
@@ -152,7 +158,8 @@ jobs:
                       continue
                   out.append(re.escape(c))
                   i += 1
-              return re.compile("".join(out))
+              # `**` matches any character, a newline in a path name included.
+              return re.compile("".join(out), re.DOTALL)
 
           compiled = {}
           for name, pats in filters.items():

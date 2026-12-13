@@ -112,7 +112,21 @@ class ChangesTest(unittest.TestCase):
     def test_double_star_crosses_segments(self):
         self.assertEqual(self.detect({"x": ["src/**"]}, "src/a/b/c.go"), {"x": True})
         self.assertEqual(self.detect({"x": ["**.md"]}, "docs/a/README.md"), {"x": True})
-        self.assertEqual(self.detect({"x": ["**/*.md"]}, "README.md"), {"x": False})
+        self.assertEqual(self.detect({"x": ["docs/**/*.md"]}, "docs/a/b.md"), {"x": True})
+
+    def test_double_star_segment_matches_zero_directories(self):
+        # github/docs path examples: `docs/**/*.md` matches docs/README.md and
+        # `**/README.md` matches README.md at the root.
+        self.assertEqual(self.detect({"x": ["**/*.md"]}, "README.md"), {"x": True})
+        self.assertEqual(self.detect({"x": ["**/README.md"]}, "README.md"), {"x": True})
+        self.assertEqual(self.detect({"x": ["backend/**/*.go"]}, "backend/main.go"), {"x": True})
+        self.assertEqual(self.detect({"x": ["**/docs/**"]}, "docs/hello.md"), {"x": True})
+        # Only a whole segment: `a**/b` still needs the slash.
+        self.assertEqual(self.detect({"x": ["a**/b"]}, "ab"), {"x": False})
+        self.assertEqual(self.detect({"x": ["backend/**/*.go"]}, "backendx/main.go"), {"x": False})
+
+    def test_double_star_matches_a_newline_in_a_path(self):
+        self.assertEqual(self.detect({"x": ["backend/**"]}, "backend/a\nb.go"), {"x": True})
 
     def test_question_and_plus_quantify_the_preceding_character(self):
         self.assertEqual(self.detect({"x": ["colou?r.txt"]}, "color.txt"), {"x": True})
