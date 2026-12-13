@@ -158,9 +158,6 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(self.detect(f, "web/keep/a.md"), {"x": True})
         self.assertEqual(self.detect(f, "web/docs/a.md", "web/app.ts"), {"x": True})
 
-    def test_negation_alone_includes_nothing(self):
-        self.assertEqual(self.detect({"x": ["!docs/**"]}, "src/a.go"), {"x": False})
-
     def test_every_filter_reported(self):
         f = {"backend": ["backend/**"], "frontend": ["frontend/**"]}
         self.assertEqual(self.detect(f, "backend/a.go"), {"backend": True, "frontend": False})
@@ -238,6 +235,11 @@ class ChangesTest(unittest.TestCase):
 
     def test_rejects_bare_bang(self):
         self.assertRejects({"x": ["!"]}, "non-empty list")
+
+    def test_rejects_negation_only_list(self):
+        # GitHub: a path with `!` needs at least one path without it.
+        self.assertRejects({"x": ["!docs/**"]}, "at least one pattern without '!'")
+        self.assertRejects({"x": ["!a/**", "!b/**"]}, "at least one pattern without '!'")
 
     def test_rejects_unclosed_bracket(self):
         self.assertRejects({"x": ["a[0-9"]}, "[] takes")
