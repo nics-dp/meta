@@ -68,7 +68,8 @@ on:
         description: >-
           JSON object mapping a job id to whether the job was meant to run on
           this event (true) or was left out on purpose (false). Values must be
-          JSON booleans. Jobs not listed must succeed.
+          JSON booleans. Jobs not listed must succeed. An empty string counts
+          as no plan, the value ci-changes.yml leaves when it fails.
         type: string
         default: "{}"
       allow-empty:
@@ -105,6 +106,10 @@ jobs:
               return value
 
           needs = load("GATE_NEEDS")
+          # An empty planned is what a failed ci-changes job leaves behind; read it as
+          # no plan, so every skip fails and the report names the failed job.
+          if not os.environ["GATE_PLANNED"].strip():
+              os.environ["GATE_PLANNED"] = "{}"
           planned = load("GATE_PLANNED")
           errors = []
           for job, want in sorted(planned.items()):
