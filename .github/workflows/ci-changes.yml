@@ -1,0 +1,238 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: CI Changes
+
+# Path decisions for a single entry workflow. ci-gate.yml needs every check to
+# report on every pull request, so a repository cannot keep workflow-level
+# `paths:` filters; its entry workflow calls this first and gives each block a
+# job-level `if:` on the result, then hands the same result to the gate as
+# `planned`.
+#
+# `filters` maps a name to a list of patterns with the semantics of GitHub's
+# `on.<push|pull_request>.paths`: `*` matches within one path segment, `**`
+# matches across segments, `?` and `+` make the preceding character optional
+# or repeatable, `[]` is a class of letters and digits, `\` escapes the next
+# character, and a leading `!` excludes a path a previous pattern included.
+# Patterns are checked in order; the last one that matches a path decides it.
+# A name is true when at least one changed path is included.
+#
+# Changed paths come from the pull request's file list (pull_request and
+# pull_request_target) or from the compare of `before...after` (push). Every
+# name is true, so every block runs, when the changed paths are not known:
+#   - any other event (workflow_dispatch, schedule, merge_group, ...);
+#   - a push that creates a branch or rewrites history (before is all zeros,
+#     or the compare reports diverged);
+#   - a file list at the API limit (3000 for a pull request, 300 for a
+#     compare), which may be truncated;
+#   - an API read that fails (a warning names it).
+# A renamed file counts under its old and its new path.
+#
+# Caller example (.github/workflows/ci.yml in a consumer repo):
+#   jobs:
+#     changes:
+#       permissions:
+#         contents: read
+#         pull-requests: read
+#       uses: nics-dp/meta/.github/workflows/ci-changes.yml@main
+#       with:
+#         filters: >-
+#           {"backend": ["backend/**", "go.mod", "go.sum"],
+#            "frontend": ["frontend/**", "!frontend/**/*.md"]}
+#     backend:
+#       needs: changes
+#       if: fromJSON(needs.changes.outputs.changes).backend
+#       ...
+#     ci-gate:
+#       if: always()
+#       needs: [changes, backend, frontend]
+#       uses: nics-dp/meta/.github/workflows/ci-gate.yml@main
+#       with:
+#         needs: ${{ toJSON(needs) }}
+#         planned: ${{ needs.changes.outputs.changes }}
+#
+# Naming each filter after the job it controls lets the output go to the gate
+# unchanged; the gate refuses a `planned` name that is not one of its `needs`,
+# so a filter that controls no job belongs in a separate call or a composed
+# `planned`. When `changes` fails the output is empty, the blocks skip, and the
+# gate fails on `changes` itself.
+
+on:
+  workflow_call:
+    inputs:
+      filters:
+        description: JSON object mapping a name to a list of path patterns.
+        type: string
+        required: true
+    outputs:
+      changes:
+        description: JSON object mapping each filter name to true or false.
+        value: ${{ jobs.changes.outputs.changes }}
+
+permissions: {}
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changes: ${{ steps.detect.outputs.changes }}
+    steps:
+      - name: Detect changed paths
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGES_FILTERS: ${{ inputs.filters }}
+          CHANGES_EVENT: ${{ github.event_name }}
+          CHANGES_REPO: ${{ github.repository }}
+          CHANGES_PR: ${{ github.event.pull_request.number }}
+          CHANGES_BEFORE: ${{ github.event.before }}
+          CHANGES_AFTER: ${{ github.event.after }}
+        run: |
+          python3 -I - <<'CHANGES_PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          PR_LIMIT = 3000
+          COMPARE_LIMIT = 300
+          NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+          def fail(msg):
+              sys.exit(f"::error::{msg}")
+
+          try:
+              filters = json.loads(os.environ["CHANGES_FILTERS"])
+          except json.JSONDecodeError as err:
+              fail(f"filters is not valid JSON: {err}")
+          if not isinstance(filters, dict) or not filters:
+              fail("filters must be a non-empty JSON object")
+          for name, pats in filters.items():
+              if not NAME.fullmatch(name):
+                  fail(f"filter name {name!r} must use letters, digits, '-' or '_'")
+              if not isinstance(pats, list) or not pats or not all(
+                  isinstance(p, str) and p and p != "!" for p in pats
+              ):
+                  fail(f"filters[{name}] must be a non-empty list of non-empty patterns")
+
+          def to_regex(pattern):
+              out, i, n = [], 0, len(pattern)
+              while i < n:
+                  c = pattern[i]
+                  if c == "\\" and i + 1 < n:
+                      out.append(re.escape(pattern[i + 1]))
+                      i += 2
+                      continue
+                  if c == "*":
+                      if pattern.startswith("**", i):
+                          out.append(".*")
+                          i += 2
+                      else:
+                          out.append("[^/]*")
+                          i += 1
+                      continue
+                  if c in "?+":
+                      if not out or out[-1] in ("?", "+"):
+                          raise ValueError(f"{c!r} has no preceding character")
+                      out.append(c)
+                      i += 1
+                      continue
+                  if c == "[":
+                      end = pattern.find("]", i + 1)
+                      body = pattern[i + 1 : end] if end > i else ""
+                      if not body or not re.fullmatch(r"(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[A-Za-z0-9])+", body):
+                          raise ValueError("[] takes letters, digits and a-z, A-Z, 0-9 ranges only")
+                      out.append(f"[{body}]")
+                      i = end + 1
+                      continue
+                  out.append(re.escape(c))
+                  i += 1
+              return re.compile("".join(out))
+
+          compiled = {}
+          for name, pats in filters.items():
+              rules = []
+              for p in pats:
+                  neg = p.startswith("!")
+                  try:
+                      rules.append((not neg, to_regex(p[1:] if neg else p)))
+                  except ValueError as err:
+                      fail(f"filters[{name}] pattern {p!r}: {err}")
+              compiled[name] = rules
+
+          def gh_lines(*args):
+              proc = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if proc.returncode != 0:
+                  raise RuntimeError(proc.stderr.strip() or f"gh api exited {proc.returncode}")
+              return proc.stdout
+
+          event = os.environ.get("CHANGES_EVENT", "")
+          repo = os.environ.get("CHANGES_REPO", "")
+          files, reason = None, ""
+          try:
+              if event in ("pull_request", "pull_request_target"):
+                  pr = os.environ.get("CHANGES_PR", "")
+                  if not pr.isdigit():
+                      raise RuntimeError(f"pull request number missing: {pr!r}")
+                  rows = [json.loads(line) for line in gh_lines(
+                      "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100",
+                      "--jq", ".[] | {filename, previous_filename} | @json",
+                  ).splitlines() if line.strip()]
+                  if len(rows) >= PR_LIMIT:
+                      reason = f"pull request lists {len(rows)} files (API limit {PR_LIMIT})"
+                  else:
+                      files = rows
+              elif event == "push":
+                  before = os.environ.get("CHANGES_BEFORE", "")
+                  after = os.environ.get("CHANGES_AFTER", "")
+                  if not re.fullmatch(r"[0-9a-f]{40}", after):
+                      raise RuntimeError(f"push after sha missing: {after!r}")
+                  if not re.fullmatch(r"[0-9a-f]{40}", before) or set(before) == {"0"}:
+                      reason = "push creates the branch"
+                  else:
+                      cmp = json.loads(gh_lines(
+                          f"repos/{repo}/compare/{before}...{after}",
+                          "--jq", "{status, files: [.files[]? | {filename, previous_filename}]}",
+                      ))
+                      if cmp.get("status") not in ("ahead", "identical"):
+                          reason = f"compare status is {cmp.get('status')}"
+                      elif len(cmp["files"]) >= COMPARE_LIMIT:
+                          reason = f"compare lists {len(cmp['files'])} files (API limit {COMPARE_LIMIT})"
+                      else:
+                          files = cmp["files"]
+              else:
+                  reason = f"event {event or '(none)'} has no file list"
+          except (RuntimeError, ValueError, KeyError, TypeError) as err:
+              print(f"::warning::changed paths unknown, running every block: {err}")
+              files, reason = None, f"file list read failed: {err}"
+
+          if files is None:
+              changes = {name: True for name in filters}
+          else:
+              paths = sorted({p for row in files for p in (row.get("filename"), row.get("previous_filename")) if p})
+              def included(rules, path):
+                  verdict = False
+                  for positive, rx in rules:
+                      if rx.fullmatch(path):
+                          verdict = positive
+                  return verdict
+              changes = {name: any(included(rules, p) for p in paths) for name, rules in compiled.items()}
+              reason = f"{len(paths)} changed path(s)"
+
+          value = json.dumps(changes, separators=(",", ":"))
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as fh:
+                  fh.write(f"changes={value}\n")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("## CI changes\n\n" + reason + "\n\n| filter | runs |\n|---|---|\n")
+                  fh.writelines(f"| `{k}` | {v} |\n" for k, v in changes.items())
+          print(f"changes={value} ({reason})")
+          CHANGES_PY
