@@ -167,8 +167,9 @@ before changing any of these; the mechanism is in the code, the history in
   `.github/scripts/lib-dead-code.py`; regression suite
   `python3 .github/tests/test_lib_dead_code.py`.
 - `go:crap` / `go:mutate`, `py:crap` / `py:mutate` and `node:crap` /
-  `node:mutate` run crapper and mutator through `uvx` at the commit pins in
-  `lib/quality-tools` (neither project publishes releases). Each reads coverage
+  `node:mutate` run crapper and mutator through `uvx` from the default branch of
+  each project (`lib/quality-tools`; neither publishes releases, so nothing is
+  pinned). Each reads coverage
   its own atom writes from the language's test run: Go from go:test's run with
   the -coverpkg rows folded per block (crapper's default `go test ./...` builds
   without the test tags, and an unfolded -coverpkg profile undercounts), plus
@@ -339,9 +340,9 @@ before changing any of these; the mechanism is in the code, the history in
   consumers copy that file, which is why it is not meta-only); meta's own
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
-  lines and marked workflow inputs, the mise version). Its package rules decide
-  review versus automerge per group; the scanners automerge on a short
-  release-age buffer, the rest stay reviewed. → `renovate.json`,
+  lines and marked workflow inputs, the mise version). The preset
+  automerges every non-major update and never a major one; meta's package rules
+  only group dependencies and set release age and schedule. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`

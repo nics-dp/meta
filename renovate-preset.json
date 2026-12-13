@@ -11,6 +11,7 @@
     "dhi.io": "dhi.io"
   },
   "minimumReleaseAge": "7 days",
+  "rebaseWhen": "conflicted",
   "customManagers": [
     {
       "customType": "regex",
@@ -421,7 +422,7 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Automerge every update except major: minor, patch, digest, pin, pinDigest and lockFileMaintenance, including the grouped and toolchain-lockstep PRs. Placed after every group rule so none of them can switch it off; a grouped PR automerges only when all its updates do, so a group that carries a major stays open for review.",
+      "description": "Automerge every update that is not a major one, including the grouped and toolchain-lockstep PRs. Placed after every group rule so none of them can switch it off; a grouped PR automerges only when all its updates do, so a group that carries a major stays open for review.",
       "matchUpdateTypes": [
         "minor",
         "patch",
