@@ -510,3 +510,37 @@ jobs:
         env:
           SUBMISSION_TEST_SYFT: ${{ steps.syft.outputs.cmd }}
         run: python3 -I -B .github/tests/test_node_dependency_submission.py -v
+
+  ci-gate-tests:
+    name: CI Gate Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the gate's evaluation step
+        run: python3 -I -B .github/tests/test_ci_gate.py -v
+
+  # The required check. Every other job of this workflow is listed in needs; a job
+  # whose `if:` leaves it out on this event is planned false with the same condition.
+  ci-gate:
+    if: always()
+    needs:
+      - checks
+      - zizmor-action
+      - github-actions-scanner
+      - grype-path
+      - secret-scan
+      - deep-secret-scan
+      - node-submission-tests
+      - ci-gate-tests
+    uses: ./.github/workflows/ci-gate.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      planned: >-
+        {"deep-secret-scan": ${{ github.event_name == 'pull_request' &&
+        (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) }}}
