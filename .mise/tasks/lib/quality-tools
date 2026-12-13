@@ -24,32 +24,45 @@ QUALITY_PYTHON="3.13"
 QUALITY_TREE_SITTER="tree-sitter-language-pack<2"
 
 # quality_resolve_heads: resolve the head of each tool's default branch once
-# per run, print it so the job log records which commit ran, and export it so
-# every later call (and child process) installs from that same commit. A
-# caller may preset QUALITY_CRAPPER_REV and QUALITY_MUTATOR_REV to skip the
-# lookup; the tests do, so they never reach the network.
+# per process, print which commit runs, and export it so every later call
+# (and child process) installs from that same commit. A caller may preset
+# QUALITY_CRAPPER_REV and QUALITY_MUTATOR_REV, for example a workflow that
+# resolves once and hands the same commits to every shard; the tests do, so
+# they never reach the network. A failed lookup is remembered, so later calls
+# fail at once instead of retrying the network for every file. The lookup
+# never prompts and gives up on a stalled transfer.
+QUALITY_HEADS_STATE=""
 quality_resolve_heads() {
-  local name url sha
+  case "$QUALITY_HEADS_STATE" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  local name url sha source
   for name in crapper mutator; do
     url="https://github.com/unclebob/${name}"
     case "$name" in
       crapper) sha="${QUALITY_CRAPPER_REV:-}" ;;
       mutator) sha="${QUALITY_MUTATOR_REV:-}" ;;
     esac
+    source="preset"
     if [ -z "$sha" ]; then
-      sha="$(git ls-remote "$url" HEAD)" || sha=""
+      source="head of ${url}"
+      sha="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+        ls-remote "$url" HEAD)" || sha=""
       sha="${sha%%[[:space:]]*}"
-      if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "quality-tools: cannot resolve the default-branch head of $url" >&2
-        return 1
-      fi
-      echo "quality-tools: ${name} at ${sha} (head of ${url})" >&2
     fi
+    if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "quality-tools: cannot resolve a commit for ${name} (${source})" >&2
+      QUALITY_HEADS_STATE="failed"
+      return 1
+    fi
+    echo "quality-tools: ${name} at ${sha} (${source})" >&2
     case "$name" in
       crapper) export QUALITY_CRAPPER_REV="$sha" ;;
       mutator) export QUALITY_MUTATOR_REV="$sha" ;;
     esac
   done
+  QUALITY_HEADS_STATE="ok"
 }
 
 quality_crapper() {
