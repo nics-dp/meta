@@ -186,8 +186,15 @@ before changing any of these; the mechanism is in the code, the history in
   matrix of n jobs splits one run;
   every shard still runs the whole project's coverage, because any test may
   cover any file, which is why sharding CRAP saves only the scoring time.
-  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suite
-  `python3 .github/tests/test_quality_shard.py`.
+  A mutation atom fails on a surviving mutant unless the mutated line carries
+  a `mutate:equivalent "<mutation>" <reason>` comment naming that mutation; a
+  waiver no surviving or killed site matches, or one with no mutation or no
+  reason, fails the atom, so the waivers cannot outlive the code they excuse.
+  A waived mutant reported killed is only a notice, because mutator counts a
+  timed-out test run as a kill.
+  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
+  `python3 .github/tests/test_quality_shard.py`,
+  `python3 .github/tests/test_mutate_waivers.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file

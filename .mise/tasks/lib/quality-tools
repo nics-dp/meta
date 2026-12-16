@@ -681,38 +681,163 @@ quality_crap_score() {
   return "$status"
 }
 
+# quality_mutate_waive <source> <log>: apply the waivers written in <source>
+# to mutator's site log for that file, and print the verdict. A waiver is a
+# comment on the mutated line that names the equivalent mutants there and says
+# why no test can tell them from the original:
+#
+#   rels := make([]string, 0, 1+len(xs)) //mutate:equivalent "1 -> 0" "+ -> -" capacity only
+#
+# The marker follows the comment opener (// or #); each quoted string is a
+# mutation as the site log spells it (`<original> -> <mutant>`, or `delete
+# <original>`), and the rest of the line is the reason. A SURVIVED site on that
+# line with one of those mutations is waived. Printed, one line each:
+#
+#   SURVIVED   a survivor no waiver covers, as mutator printed it
+#   WAIVED     a survivor a waiver covers, with the reason
+#   STALE      a named mutation that no site on the line has, or whose site is
+#              not covered, so nothing shows it still survives
+#   NOTICE     a named mutation whose site was killed. It does not fail:
+#              mutator counts a timed-out test run as a kill, so a mutant no
+#              test can kill is still reported killed now and then
+#   MALFORMED  a marker that names no mutation or gives no reason; it waives
+#              nothing
+#   Waivers:   the counts, when the file has a marker
+#
+# Sites are matched by line number alone: the log names the file from
+# mutator's root, <source> from the working directory, and one call covers one
+# file. Returns 0 when nothing is SURVIVED, STALE or MALFORMED, else 1.
+quality_mutate_waive() {
+  # shellcheck disable=SC2016
+  awk '
+    FILENAME == ARGV[1] {
+      if (!match($0, /(\/\/|#)[ \t]*mutate:equivalent/)) next
+      markers++
+      rest = substr($0, RSTART + RLENGTH)
+      named = 0
+      while (match(rest, /^[ \t]*"[^"]*"/)) {
+        item = substr(rest, RSTART, RLENGTH)
+        sub(/^[ \t]*"/, "", item)
+        sub(/"$/, "", item)
+        want[FNR, item] = 1
+        order[++count] = FNR SUBSEP item
+        rest = substr(rest, RSTART + RLENGTH)
+        named++
+      }
+      sub(/^[ \t]+/, "", rest)
+      sub(/[ \t]+$/, "", rest)
+      if (named == 0) bad[++malformed] = FNR " names no mutation"
+      else if (rest == "") bad[++malformed] = FNR " gives no reason"
+      else reason[FNR] = rest
+      next
+    }
+    /^[A-Z]+ +[^ ]+:[0-9]+( |$)/ {
+      line = $2
+      sub(/^.*:/, "", line)
+      desc = $0
+      sub(/^[A-Z]+ +[^ ]+ ?/, "", desc)
+      key = line SUBSEP desc
+      if ($1 != "SURVIVED") {
+        if (key in want) other[key] = $1
+      } else if ((key in want) && (line in reason)) {
+        used[key] = 1
+        waived++
+        printf "WAIVED    %s %s  # %s\n", $2, desc, reason[line]
+      } else {
+        survived++
+        print
+      }
+    }
+    END {
+      src = ARGV[1]
+      for (i = 1; i <= count; i++) {
+        key = order[i]
+        split(key, part, SUBSEP)
+        if (!(part[1] in reason)) continue
+        if ((key in other) && other[key] == "KILLED") {
+          printf "NOTICE    %s:%s \"%s\" is waived, and a site with this mutation was killed\n", src, part[1], part[2]
+        } else if (key in other) {
+          stale++
+          printf "STALE     %s:%s \"%s\": the site with this mutation is %s\n", src, part[1], part[2], other[key]
+        } else if (!(key in used)) {
+          stale++
+          printf "STALE     %s:%s \"%s\": no site on this line has this mutation\n", src, part[1], part[2]
+        }
+      }
+      for (i = 1; i <= malformed; i++) printf "MALFORMED %s:%s\n", src, bad[i]
+      if (markers) printf "Waivers: %d waived, %d stale, %d malformed\n", waived, stale, malformed
+      exit (survived + stale + malformed) ? 1 : 0
+    }
+  ' "$1" "$2"
+}
+
 # quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
-# mutator on one file against the coverage already written, print its output
-# and append the SURVIVED and Total lines to <report>. With <root>, mutator
-# runs with --root <root> on <path>, the file's path from that root (go:mutate
-# below a monorepo's module root). QUALITY_MUTATE_WORST keeps the highest exit
-# status for quality_mutate_exit.
+# mutator on one file against the coverage already written, print its output,
+# pass its site log through quality_mutate_waive and append that verdict and
+# the Total line to <report>. With <root>, mutator runs with --root <root> on
+# <path>, the file's path from that root (go:mutate below a monorepo's module
+# root). The file's status is the verdict's, not mutator's own exit 3, which
+# counts a waived survivor: 3 when a survivor is left unwaived, else 0, and
+# QUALITY_MUTATE_WAIVER records a stale or malformed waiver. The verdict has to
+# account for every SURVIVED line of the log: mutator runs from the head of
+# its default branch, and a site line the verdict cannot read must fail the
+# file, not pass it as waived. A run that judged no mutant (a failing baseline,
+# exit 2, or any other exit) keeps mutator's status and reads no waiver. QUALITY_MUTATE_WORST keeps the highest status for
+# quality_mutate_exit.
 #
 # --mutate-all: mutator otherwise keeps a killed result for a function whose
 # text has not changed, which stays killed even after its tests are weakened.
 QUALITY_MUTATE_WORST=0
+QUALITY_MUTATE_WAIVER=0
 quality_mutate_file() {
-  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0
+  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0 verdict=""
+  local logged judged
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
   one=$(mktemp)
   echo "==> $file ($test_cmd)"
   quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
   cat "$one"
+  if [ "$code" -eq 0 ] || [ "$code" -eq 3 ]; then
+    verdict=$(quality_mutate_waive "$file" "$one") || true
+    logged=$(grep -c '^SURVIVED' "$one" || true)
+    judged=$(printf '%s\n' "$verdict" | grep -cE '^(SURVIVED|WAIVED)' || true)
+    if [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
+      echo "quality: $file: mutator reported a surviving mutant the waiver pass could not read; no waiver applied" >&2
+      verdict=$(grep '^SURVIVED' "$one" || true)
+      code=3
+    elif printf '%s\n' "$verdict" | grep -q '^SURVIVED'; then
+      code=3
+    else
+      code=0
+    fi
+    if printf '%s\n' "$verdict" | grep -qE '^(STALE|MALFORMED)'; then
+      QUALITY_MUTATE_WAIVER=1
+    fi
+    # The SURVIVED lines are already in mutator's output above.
+    printf '%s\n' "$verdict" | grep -vE '^(SURVIVED|$)' || true
+  fi
   {
     echo "== $file (exit $code)"
-    grep -E '^(SURVIVED|Total)' "$one" || true
+    [ -n "$verdict" ] && printf '%s\n' "$verdict"
+    grep -E '^Total' "$one" || true
   } >> "$report"
   rm -f "$one"
   [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
   return 0
 }
 
-# quality_mutate_exit <atom>: the atom's exit status from QUALITY_MUTATE_WORST.
-# A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails.
+# quality_mutate_exit <atom>: the atom's exit status from QUALITY_MUTATE_WORST
+# and QUALITY_MUTATE_WAIVER. An unwaived surviving mutant (3), a failing
+# baseline (2) or a stale or malformed waiver fails.
 quality_mutate_exit() {
+  local failed=0
+  if [ "$QUALITY_MUTATE_WAIVER" -ne 0 ]; then
+    echo "$1: stale or malformed mutate:equivalent waiver (see STALE and MALFORMED lines)" >&2
+    failed=1
+  fi
   case "$QUALITY_MUTATE_WORST" in
-    0) return 0 ;;
+    0) return "$failed" ;;
     3) echo "$1: surviving mutants (see SURVIVED lines)" >&2 ;;
     2) echo "$1: baseline tests failed before any mutant ran" >&2 ;;
     *) echo "$1: mutator exited $QUALITY_MUTATE_WORST" >&2 ;;

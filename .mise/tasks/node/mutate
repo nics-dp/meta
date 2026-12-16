@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Mutation testing (mutator) for the TypeScript/JavaScript files a pull request adds or modifies; fails on any surviving mutant"
+#MISE description="Mutation testing (mutator) for the TypeScript/JavaScript files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["node:install"]
@@ -11,7 +11,9 @@
 # file (lib/quality-tools quality_node_test_command), with coverage from
 # node:test's vitest run so uncovered lines are reported, not mutated. A
 # surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
-# atom. Outside a pull request, with no files named, there is nothing to
+# atom, except a survivor waived on its own line by a `mutate:equivalent`
+# comment; a stale or malformed waiver fails it too (lib/quality-tools
+# quality_mutate_waive). Outside a pull request, with no files named, there is nothing to
 # mutate: a whole-package run is too slow for CI and is run by hand. crapper,
 # which names the functions, does not parse .vue files, so they are not
 # mutated.
