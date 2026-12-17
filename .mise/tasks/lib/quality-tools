@@ -429,18 +429,84 @@ quality_go_expand_tests() {
   done <<< "$out"
 }
 
+# quality_go_package_tests <root> <rel> <mod>: the test directories that judge
+# a mutant of the package <rel> (its directory from <root>, the module root or
+# a nested module's directory), one per line as ./-relative paths from <root>:
+#
+#   - the package itself, when it holds a test;
+#   - the black-box mirror test/<rel>/..., when that directory exists;
+#   - for a package with tests of its own, every ancestor package that holds a
+#     test, up to and including the package at <root>, whether or not it has a
+#     mirror; and, when test/<rel> does not exist, the nearest existing
+#     test/<ancestor>/... in the mirror's place. A repository may keep the
+#     tests of a package tree at its top only (compiler/compiler_test.go and
+#     test/compiler/ for compiler/repository), and the package's own white-box
+#     tests alone would leave every mutant those tests kill reported as
+#     survived.
+#
+# "Holds a test" is go list's answer under GO_TEST_TAGS, for the package, its
+# ancestors and the mirror alike (quality_go_expand_tests over the whole
+# module), not the presence of a *_test.go file: a directory whose test files
+# the active build tags all exclude is not a package go test can run, and
+# naming it would fail the baseline.
+#
+# A package with no test of its own gets no ancestor: with no mirror either it
+# prints nothing, and the caller falls back to the whole suite, which holds
+# those ancestors already. test/ itself is never taken as an ancestor mirror.
+# Every line is an explicit directory, so the worker never gets a ...-pattern.
+# Returns 1 when go list fails.
+quality_go_package_tests() {
+  local root=$1 rel=$2 mod=$3 own=0 up mirror="" tested t
+  [ "$rel" = . ] && rel=""
+  tested=$(quality_go_expand_tests "$root" "$mod" "./...") || {
+    echo "quality: go list ./... failed in $root" >&2
+    return 1
+  }
+  # quality_go_expand_tests names the package at <root> "./."
+  tested=$'\n'$tested$'\n'
+  case $tested in
+    *$'\n'"./${rel:-.}"$'\n'*)
+      own=1
+      printf './%s\n' "$rel" ;;
+  esac
+  [ -d "$root/test/$rel" ] && mirror="test${rel:+/$rel}"
+  if [ "$own" -eq 1 ]; then
+    up=$rel
+    while [ "$up" != "${up%/*}" ]; do
+      up=${up%/*}
+      case $tested in
+        *$'\n'"./$up"$'\n'*) printf './%s\n' "$up" ;;
+      esac
+      [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="test/$up"
+    done
+    # The loop stops at the top directory of <rel>; the package at <root> is
+    # the last ancestor. It has no test/ mirror to take: that would be test/.
+    if [ -n "$rel" ]; then
+      case $tested in
+        *$'\n'./.$'\n'*) printf './\n' ;;
+      esac
+    fi
+  fi
+  [ -n "$mirror" ] || return 0
+  while IFS= read -r t; do
+    case "$t" in
+      "./$mirror"|"./$mirror"/*) printf '%s\n' "$t" ;;
+    esac
+  done <<< "$tested"
+}
+
 # quality_go_test_command <file>: the test command mutator runs for one Go
-# source file -- its own package plus the mirrored package under test/ when
-# that exists, else the whole GO_TEST_PATHS suite, so a mutant is never judged
-# by a package that holds no test for it. A file inside a nested module gets
-# the same selection scoped to that module, run from its directory. Either
-# fallback expands a ...-pattern through quality_go_expand_tests instead of
-# handing mutator's worker a pattern it cannot walk through a symlink; a
-# pattern that expands to many directories makes a longer command line, which
-# is still one argv element under the shell mutator invokes it through (well
-# inside the kernel's ARG_MAX on Linux and macOS for any module this scores).
+# source file -- the directories quality_go_package_tests selects for its
+# package, else the whole GO_TEST_PATHS suite, so a mutant is never judged by
+# a package that holds no test for it. A file inside a nested module gets the
+# same selection scoped to that module, run from its directory. Every
+# ...-pattern is expanded through quality_go_expand_tests instead of handing
+# mutator's worker a pattern it cannot walk through a symlink; a pattern that
+# expands to many directories makes a longer command line, which is still one
+# argv element under the shell mutator invokes it through (well inside the
+# kernel's ARG_MAX on Linux and macOS for any module this scores).
 quality_go_test_command() {
-  local dir targets=() m rel ncmd t mod expanded
+  local dir targets=() m rel ncmd t mod expanded selected
   dir=$(dirname -- "$1")
   # From the module root go:mutate's file arguments are not normalized, so a
   # leading ./ (or several)
@@ -457,8 +523,8 @@ quality_go_test_command() {
   # a child module (e.g. a/x) is tried, and matches, before its ancestor (a):
   # with both go.mod tracked, a file under a/x must never run as part of a's
   # module. Inside the matched module the target follows the same selection as
-  # the root: its own package, else the mirrored test/<rel>/..., else the
-  # whole module's test directories.
+  # the root (quality_go_package_tests), else the whole module's test
+  # directories.
   while IFS= read -r m; do
     case "$dir/" in
       "$m"/*)
@@ -467,8 +533,10 @@ quality_go_test_command() {
         mod=$(quality_go_nested_mod "$m")
         ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$mod") -count=1"
         [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
-        ls -- "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$rel")
-        [ -d "$m/test/$rel" ] && targets+=("./test/$rel/...")
+        selected=$(quality_go_package_tests "$m" "$rel" "$mod") || return 1
+        while IFS= read -r t; do
+          [ -n "$t" ] && targets+=("$t")
+        done <<< "$selected"
         if [ "${#targets[@]}" -eq 0 ]; then
           expanded=$(quality_go_expand_tests "$m" "$mod" "./...") || {
             echo "quality: go list ./... failed in nested module $m" >&2
@@ -486,8 +554,10 @@ quality_go_test_command() {
         return 0 ;;
     esac
   done < <(quality_go_nested_modules | sort -r)
-  ls -- "$dir"/*_test.go >/dev/null 2>&1 && targets+=("./$dir")
-  [ -d "test/$dir" ] && targets+=("./test/$dir/...")
+  selected=$(quality_go_package_tests . "$dir" "$GO_TEST_MOD") || return 1
+  while IFS= read -r t; do
+    [ -n "$t" ] && targets+=("$t")
+  done <<< "$selected"
   if [ "${#targets[@]}" -eq 0 ]; then
     # Each word of GO_TEST_PATHS may be a plain path or a ...-pattern; only a
     # pattern needs expanding.
@@ -681,38 +751,115 @@ quality_crap_score() {
   return "$status"
 }
 
+# quality_mutate_waive <source> <log>: the verdict lib/mutate-waive.py prints
+# for mutator's site log of one file, given the `mutate:equivalent` waivers
+# written in <source> (the script's docstring has the marker and the verdict
+# lines). The script reads the file's comments from its tree-sitter grammar,
+# so it runs in the environment crapper and mutator parse with. A source with
+# no marker text has no waiver and every SURVIVED line stands, so it is
+# answered here without starting that environment. Returns the script's
+# status: 0 or 1 with a verdict, 2 when the file could not be parsed.
+quality_mutate_waive() {
+  local lib
+  if ! grep -q -- 'mutate:equivalent' "$1"; then
+    if grep '^SURVIVED' "$2"; then return 1; fi
+    return 0
+  fi
+  lib=$(dirname "${BASH_SOURCE[0]}")
+  uvx --quiet --python "$QUALITY_PYTHON" --with "$QUALITY_TREE_SITTER" \
+    python "$lib/mutate-waive.py" "$1" "$2"
+}
+
+# quality_has_line <text> <prefix>: whether a line of <text> starts with
+# <prefix>. A match in the shell, not `printf ... | grep -q`: grep -q leaves at
+# its first match, a text larger than the pipe buffer then kills the printf
+# with SIGPIPE, and under the atoms' pipefail the pipeline reads as no match.
+quality_has_line() {
+  case $'\n'"$1" in
+    *$'\n'"$2"*) return 0 ;;
+  esac
+  return 1
+}
+
 # quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
-# mutator on one file against the coverage already written, print its output
-# and append the SURVIVED and Total lines to <report>. With <root>, mutator
-# runs with --root <root> on <path>, the file's path from that root (go:mutate
-# below a monorepo's module root). QUALITY_MUTATE_WORST keeps the highest exit
-# status for quality_mutate_exit.
+# mutator on one file against the coverage already written, print its output,
+# pass its site log through quality_mutate_waive and append that verdict and
+# the Total line to <report>. With <root>, mutator runs with --root <root> on
+# <path>, the file's path from that root (go:mutate below a monorepo's module
+# root). The file's status is the verdict's, not mutator's own exit 3, which
+# counts a waived survivor: 3 when a survivor is left unwaived, else 0, and
+# QUALITY_MUTATE_WAIVER records a stale or malformed waiver. The verdict has to
+# account for every SURVIVED line of the log: mutator runs from the head of
+# its default branch, and a site line the verdict cannot read must fail the
+# file, not pass it as waived. A waiver pass that did not return a verdict
+# fails the atom the same way: it could not parse the source (exit 2 or more),
+# or its status and its output disagree -- 1 with no SURVIVED, STALE or
+# MALFORMED line, as when uvx fails before the script runs, or 0 with one. A run that judged no mutant (a failing
+# baseline, exit 2, or any other exit) keeps mutator's status and reads no
+# waiver. QUALITY_MUTATE_WORST keeps the highest status for
+# quality_mutate_exit.
 #
 # --mutate-all: mutator otherwise keeps a killed result for a function whose
 # text has not changed, which stays killed even after its tests are weakened.
 QUALITY_MUTATE_WORST=0
+QUALITY_MUTATE_WAIVER=0
 quality_mutate_file() {
-  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0
+  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0 verdict=""
+  local logged judged waive=0 failing=0
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
   one=$(mktemp)
   echo "==> $file ($test_cmd)"
   quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
   cat "$one"
+  if [ "$code" -eq 0 ] || [ "$code" -eq 3 ]; then
+    verdict=$(quality_mutate_waive "$file" "$one") || waive=$?
+    logged=$(grep -c '^SURVIVED' "$one" || true)
+    judged=$(printf '%s\n' "$verdict" | grep -cE '^(SURVIVED|WAIVED)' || true)
+    if quality_has_line "$verdict" SURVIVED || quality_has_line "$verdict" STALE \
+       || quality_has_line "$verdict" MALFORMED; then
+      failing=1
+    fi
+    if [ "$waive" -gt 1 ] || [ "$waive" -ne "$failing" ]; then
+      echo "quality: $file: the waiver pass failed (exit $waive); no waiver applied" >&2
+      verdict=$(grep '^SURVIVED' "$one" || true)
+      QUALITY_MUTATE_WAIVER=1
+    elif [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
+      echo "quality: $file: mutator reported a surviving mutant the waiver pass could not read; no waiver applied" >&2
+      verdict=$(grep '^SURVIVED' "$one" || true)
+      code=3
+    elif quality_has_line "$verdict" SURVIVED; then
+      code=3
+    else
+      code=0
+    fi
+    if quality_has_line "$verdict" STALE || quality_has_line "$verdict" MALFORMED; then
+      QUALITY_MUTATE_WAIVER=1
+    fi
+    # The SURVIVED lines are already in mutator's output above.
+    printf '%s\n' "$verdict" | grep -vE '^(SURVIVED|$)' || true
+  fi
   {
     echo "== $file (exit $code)"
-    grep -E '^(SURVIVED|Total)' "$one" || true
+    [ -n "$verdict" ] && printf '%s\n' "$verdict"
+    grep -E '^Total' "$one" || true
   } >> "$report"
   rm -f "$one"
   [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
   return 0
 }
 
-# quality_mutate_exit <atom>: the atom's exit status from QUALITY_MUTATE_WORST.
-# A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails.
+# quality_mutate_exit <atom>: the atom's exit status from QUALITY_MUTATE_WORST
+# and QUALITY_MUTATE_WAIVER. An unwaived surviving mutant (3), a failing
+# baseline (2) or a stale or malformed waiver fails.
 quality_mutate_exit() {
+  local failed=0
+  if [ "$QUALITY_MUTATE_WAIVER" -ne 0 ]; then
+    echo "$1: stale, malformed or unreadable mutate:equivalent waiver (see STALE and MALFORMED lines)" >&2
+    failed=1
+  fi
   case "$QUALITY_MUTATE_WORST" in
-    0) return 0 ;;
+    0) return "$failed" ;;
     3) echo "$1: surviving mutants (see SURVIVED lines)" >&2 ;;
     2) echo "$1: baseline tests failed before any mutant ran" >&2 ;;
     *) echo "$1: mutator exited $QUALITY_MUTATE_WORST" >&2 ;;

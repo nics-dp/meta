@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Mutation testing (mutator) for the TypeScript/JavaScript files a pull request adds or modifies; fails on any surviving mutant"
+#MISE description="Mutation testing (mutator) for the TypeScript/JavaScript files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["node:install"]
@@ -7,14 +7,15 @@
 #USAGE arg "[files]" var=#true var_min=0 help="Source files to mutate (default: the pull request's added or modified files)"
 #USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
-# Each mutant is judged by the vitest tests whose import graph reaches its
-# file (lib/quality-tools quality_node_test_command), with coverage from
-# node:test's vitest run so uncovered lines are reported, not mutated. A
-# surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
-# atom. Outside a pull request, with no files named, there is nothing to
-# mutate: a whole-package run is too slow for CI and is run by hand. crapper,
-# which names the functions, does not parse .vue files, so they are not
-# mutated.
+# Each mutant is judged by the vitest tests whose import graph reaches its file
+# (lib/quality-tools quality_node_test_command), with coverage from node:test's
+# vitest run so uncovered lines are reported, not mutated. A surviving mutant
+# (mutator exit 3) or a failing baseline (exit 2) fails the atom, except a
+# survivor waived on its own line by a `mutate:equivalent` comment; a stale or
+# malformed waiver fails it too (lib/mutate-waive.py). Outside a pull request,
+# with no files named, there is nothing to mutate: a whole-package run is too
+# slow for CI and is run by hand. crapper, which names the functions, does not
+# parse .vue files, so they are not mutated.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), so n jobs split one run's files.

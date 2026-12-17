@@ -30,7 +30,8 @@ and the polyrepo map before judging blast radius).
   `lib/` holds sourced helpers, not tasks (`ci-isolate`,
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
-  `imp:check` runs.
+  `imp:check` runs, and `mutate-waive.py`, the waiver pass of the mutation
+  atoms.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -177,6 +178,14 @@ before changing any of these; the mechanism is in the code, the history in
   levels down, outside vendor/, test/, testdata/), because its files are scored
   but the root's run cannot reach them; go:mutate judges those files with the
   nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
+  go:mutate judges a file with its package's own tests and the mirrored
+  `test/<package>`; a package with tests of its own also gets each ancestor
+  package's tests, mirror or not, and, when it has no mirror, the nearest
+  `test/<ancestor>` in its place, because a repository may keep a package
+  tree's tests at its top only. Whether a directory holds a test is go list's
+  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file. Do not
+  narrow this to the package alone: every mutant only those tests kill would
+  be reported as survived.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
@@ -186,8 +195,19 @@ before changing any of these; the mechanism is in the code, the history in
   matrix of n jobs splits one run;
   every shard still runs the whole project's coverage, because any test may
   cover any file, which is why sharding CRAP saves only the scoring time.
-  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suite
-  `python3 .github/tests/test_quality_shard.py`.
+  A mutation atom fails on a surviving mutant unless the mutated line carries
+  a `mutate:equivalent "<mutation>" <reason>` comment naming that mutation; a
+  waiver no surviving or killed site matches, or one with no mutation or no
+  reason, fails the atom, so the waivers cannot outlive the code they excuse.
+  A waived mutant reported killed is only a notice, because mutator counts a
+  timed-out test run as a kill. `lib/mutate-waive.py` takes the comments from
+  the file's tree-sitter grammar, in the environment crapper and mutator
+  parse with; do not go back to matching the source text line by line, which
+  reads marker text inside a string or a template literal as a waiver.
+  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
+  `python3 .github/tests/test_quality_shard.py`,
+  `python3 .github/tests/test_mutate_waivers.py`,
+  `python3 .github/tests/test_go_test_selection.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
