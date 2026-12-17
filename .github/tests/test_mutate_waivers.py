@@ -23,7 +23,8 @@ marker with no mutation or no reason is malformed: it waives nothing and fails
 the atom, whatever the file's line endings. A run mutator did not judge (a
 failing baseline) reads no waiver, a survivor mutator reports in a form the
 gate cannot read fails the file with no waiver applied, and so does a source
-the waiver pass cannot parse. The job-summary report carries the verdict
+the waiver pass cannot parse, or a waiver pass whose exit status and verdict
+disagree. The job-summary report carries the verdict
 lines, and a file with no marker gets no waiver line at all.
 """
 
@@ -47,6 +48,10 @@ for arg in "$@"; do
     exit "$STUB_EXIT"
   fi
 done
+if [ -n "${STUB_WAIVE_EXIT:-}" ]; then
+  printf '%s' "${STUB_WAIVE_OUT:-}"
+  exit "$STUB_WAIVE_EXIT"
+fi
 exec "$REAL_UVX" "$@"
 """
 DRIVER = """
@@ -489,6 +494,27 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertIn("could not read", out)
                 self.assertIn("== a.go (exit 3)", report)
                 self.assertNotIn("WAIVED", report)
+
+    def test_waiver_pass_status_must_agree_with_its_verdict(self):
+        # The environment can fail before the script runs (uvx exits 1 with no
+        # verdict), and a status that says "pass" cannot carry a failing line.
+        source = 'package a\n\nvar x = n + 1 //mutate:equivalent "+ -> *" typo\n'
+        cases = {
+            "exit 1, no verdict": ("1", ""),
+            "exit 0, failing verdict": ("0", 'STALE     a.go:3 "+ -> *": x\n'),
+            "exit 1, verdict without a failing line": ("1", "Waivers: 0 waived, 0 stale, 0 malformed\n"),
+        }
+        for name, (status, printed) in cases.items():
+            with self.subTest(name=name):
+                code, out, report = self.run_file(
+                    source,
+                    "KILLED    a.go:3 + -> -\n",
+                    STUB_WAIVE_EXIT=status,
+                    STUB_WAIVE_OUT=printed,
+                )
+                self.assertEqual(code, 1, out)
+                self.assertIn("the waiver pass failed", out)
+                self.assertIn("unreadable mutate:equivalent waiver", out)
 
     def test_many_survivors_still_fail(self):
         # More verdict text than a pipe buffer holds: the checks must read all
