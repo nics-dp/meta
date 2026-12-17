@@ -8,9 +8,10 @@ ends with quality_mutate_exit, as the go:, py: and node: mutate atoms do.
 
 A SURVIVED site is waived only by a marker on its own line, in a comment, that
 names its exact mutation and gives a reason; any other survivor still fails
-the atom. The same text inside a string literal is not a marker, while a
+the atom. The comment opener is the file's language's: # in a .py file, // in
+any other. The same text inside a string literal is not a marker, while a
 comment that follows a closed string, a floor division or an earlier comment
-still is. A waiver whose mutation no site on the line has, or whose site is
+still is. A CRLF line ending is not part of the reason. A waiver whose mutation no site on the line has, or whose site is
 uncovered, is stale and fails the atom; one whose site was killed is a notice
 and does not. A marker with no mutation or no reason is malformed: it waives
 nothing and fails the atom. A run mutator did not judge (a failing baseline)
@@ -198,6 +199,10 @@ class MutateWaiversTest(unittest.TestCase):
             "b.py": 'x = n + 1; note = "# mutate:equivalent \\"+ -> -\\" capacity only"\n',
             "a.go": "var x = n + 1; var s = `//mutate:equivalent \"+ -> -\" capacity only`\n",
             "a.ts": "const x = n + 1, s = 'it\\'s //mutate:equivalent \"+ -> -\" capacity only'\n",
+            # A floor division is not a Python comment, nor a private field a
+            # TypeScript one: neither ends the string scan.
+            "c.py": "x = n // 2 + 1; note = '#mutate:equivalent \"+ -> -\" capacity only'\n",
+            "b.ts": "const x = this.#n + 1, s = '//mutate:equivalent \"+ -> -\" capacity only'\n",
         }
         for name, source in cases.items():
             with self.subTest(name=name):
@@ -208,6 +213,37 @@ class MutateWaiversTest(unittest.TestCase):
                 self.assertIn(f"SURVIVED  {name}:1 + -> -", report)
                 self.assertNotIn("WAIVED", report)
                 self.assertNotIn("Waivers:", report)
+
+    def test_other_language_comment_opener_is_not_a_marker(self):
+        cases = {
+            "a.py": 'x = n + 1 //mutate:equivalent "+ -> -" reason\n',
+            "a.go": 'var x = n + 1 #mutate:equivalent "+ -> -" reason\n',
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                code, out, report = self.run_file(
+                    source, f"SURVIVED  {name}:1 + -> -\n", name=name
+                )
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("WAIVED", report)
+
+    def test_crlf_line_ending_is_not_a_reason(self):
+        code, out, report = self.run_file(
+            'def f(n): return n + 1 #mutate:equivalent "+ -> -"\r\n',
+            "SURVIVED  a.py:1 + -> -\n",
+            name="a.py",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("MALFORMED a.py:1 gives no reason", report)
+        self.assertNotIn("WAIVED", report)
+
+    def test_crlf_file_with_a_reason_is_waived(self):
+        code, out, report = self.run_file(
+            'package a\r\nvar x = n + 1 //mutate:equivalent "+ -> -" reason\r\n',
+            "SURVIVED  a.go:2 + -> -\n",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("WAIVED    a.go:2 + -> -  # reason\n", report)
 
     def test_comment_after_a_closed_string_is_still_a_waiver(self):
         cases = {
