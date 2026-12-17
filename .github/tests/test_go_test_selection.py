@@ -1,0 +1,208 @@
+"""Check which test directories go:mutate judges a Go file's mutants with.
+
+Run with: python3 .github/tests/test_go_test_selection.py
+Needs a go toolchain on PATH (the selection lists test packages with
+`go list`) and is skipped without one. Each case builds a module in a
+temporary git repository, sources lib/quality-tools and prints
+quality_go_test_command for one file.
+
+A package is judged by its own tests and by the mirrored package under test/.
+A package with tests of its own and no mirror of its own also gets every
+ancestor package that holds a test and the nearest test/<ancestor> tree, never
+test/ itself: a repository may keep the black-box tests of a package tree at
+its top only, and the package's white-box tests alone would report every
+mutant those tests kill as survived. A package with no test of its own gets no
+ancestor and falls back to the whole suite unless it has a mirror. A mirror
+reaches the command as explicit directories, one per package that holds a
+test, never as a ...-pattern. A file in a nested module gets the same
+selection inside that module, run from its directory.
+"""
+
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIB = ROOT / ".mise/tasks/lib/quality-tools"
+BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+DRIVER = """
+set -euo pipefail
+source "$LIB"
+quality_go_test_command "$FILE"
+"""
+
+
+@unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
+class GoTestSelectionTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve() / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.module(self.repo, "ex.com/m")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def module(self, base, name):
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "go.mod").write_text(f"module {name}\n\ngo 1.21\n")
+
+    def source(self, rel, base=None):
+        d = (base or self.repo) / rel
+        d.mkdir(parents=True, exist_ok=True)
+        pkg = d.name
+        (d / f"{pkg}.go").write_text(f"package {pkg}\n\n// V is a value.\nvar V = 1\n")
+        return f"{rel}/{pkg}.go"
+
+    def add_tests(self, rel, base=None):
+        d = (base or self.repo) / rel
+        d.mkdir(parents=True, exist_ok=True)
+        pkg = d.name
+        (d / f"{pkg}_test.go").write_text(
+            f'package {pkg}_test\n\nimport "testing"\n\nfunc TestV(t *testing.T) {{}}\n'
+        )
+
+    def targets(self, file, expect=0):
+        """The go test command's words for <file>, and what came before go test."""
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("GO_TEST_", "GO_COVERPKG", "GITHUB_"))
+        }
+        env.update(
+            LIB=str(LIB),
+            FILE=file,
+            GOWORK="off",
+            GOFLAGS="",
+            GO_TEST_MOD="mod",
+            GO_TEST_TAGS="",
+            GO_TEST_PATHS="./...",
+        )
+        result = subprocess.run(
+            [BASH, "-c", DRIVER], cwd=self.repo, env=env, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+        words = shlex.split(result.stdout)
+        at = words.index("-count=1")
+        return words[at + 1 :], words[: words.index("go")]
+
+    def test_own_tests_and_same_path_mirror(self):
+        file = self.source("internal/calc")
+        self.add_tests("internal/calc")
+        self.add_tests("test/internal/calc")
+        targets, prefix = self.targets(file)
+        self.assertEqual(targets, ["./internal/calc", "./test/internal/calc"])
+        self.assertEqual(prefix, [])
+
+    def test_same_path_mirror_without_own_tests(self):
+        file = self.source("internal/calc")
+        self.add_tests("test/internal/calc")
+        self.add_tests("test/other")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./test/internal/calc"])
+
+    def test_ancestor_mirror_and_ancestor_package_join_own_tests(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.source("compiler")
+        self.add_tests("compiler")
+        self.add_tests("test/compiler")
+        self.add_tests("test/unrelated")
+        targets, _ = self.targets(file)
+        self.assertEqual(
+            targets, ["./compiler/repository", "./compiler", "./test/compiler"]
+        )
+
+    def test_ancestor_without_tests_is_not_a_target(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.source("compiler")
+        self.add_tests("test/compiler")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./compiler/repository", "./test/compiler"])
+
+    def test_nearest_ancestor_mirror_wins(self):
+        file = self.source("a/b/c")
+        self.add_tests("a/b/c")
+        self.add_tests("test/a")
+        self.add_tests("test/a/b")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./a/b/c", "./test/a/b"])
+
+    def test_same_path_mirror_keeps_the_ancestor_mirror_out(self):
+        file = self.source("a/b")
+        self.add_tests("a/b")
+        self.add_tests("test/a/b")
+        self.add_tests("test/a")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./a/b", "./test/a/b"])
+
+    def test_mirror_is_expanded_to_the_directories_that_hold_tests(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.add_tests("test/compiler")
+        self.add_tests("test/compiler/sub")
+        self.source("test/compiler/mocks")
+        targets, _ = self.targets(file)
+        self.assertEqual(
+            targets, ["./compiler/repository", "./test/compiler", "./test/compiler/sub"]
+        )
+        self.assertFalse([t for t in targets if "..." in t], targets)
+
+    def test_test_root_is_not_an_ancestor_mirror(self):
+        file = self.source("pkg/inner")
+        self.add_tests("pkg/inner")
+        self.add_tests("test/other")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./pkg/inner"])
+
+    def test_no_own_tests_and_no_mirror_falls_back_to_the_whole_suite(self):
+        file = self.source("compiler/usecase/strategy")
+        self.source("compiler")
+        self.add_tests("compiler")
+        self.add_tests("test/compiler")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./compiler", "./test/compiler"])
+
+    def test_mirror_without_a_test_falls_back_to_the_whole_suite(self):
+        file = self.source("internal/calc")
+        self.source("test/internal/calc")
+        self.add_tests("test/other")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./test/other"])
+
+    def test_nested_module_gets_the_same_selection_from_its_directory(self):
+        nested = self.repo / "tools"
+        self.module(nested, "ex.com/tools")
+        file = self.source("compiler/repository", nested)
+        self.add_tests("compiler/repository", nested)
+        self.source("compiler", nested)
+        self.add_tests("compiler", nested)
+        self.add_tests("test/compiler", nested)
+        # The root module's own mirror of the same path is not the nested one's.
+        self.add_tests("test/tools/compiler/repository")
+        targets, prefix = self.targets(f"tools/{file}")
+        self.assertEqual(
+            targets, ["./compiler/repository", "./compiler", "./test/compiler"]
+        )
+        self.assertEqual(prefix, ["cd", "tools", "&&", "GOWORK=off"])
+
+    def test_nested_module_without_own_tests_falls_back_to_its_suite(self):
+        nested = self.repo / "tools"
+        self.module(nested, "ex.com/tools")
+        file = self.source("gen", nested)
+        self.add_tests("check", nested)
+        self.add_tests("rootpkg")
+        targets, prefix = self.targets(f"tools/{file}")
+        self.assertEqual(targets, ["./check"])
+        self.assertEqual(prefix[:2], ["cd", "tools"])
+
+
+if __name__ == "__main__":
+    unittest.main()
