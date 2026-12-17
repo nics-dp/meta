@@ -753,6 +753,17 @@ quality_mutate_waive() {
     python "$lib/mutate-waive.py" "$1" "$2"
 }
 
+# quality_has_line <text> <prefix>: whether a line of <text> starts with
+# <prefix>. A match in the shell, not `printf ... | grep -q`: grep -q leaves at
+# its first match, a text larger than the pipe buffer then kills the printf
+# with SIGPIPE, and under the atoms' pipefail the pipeline reads as no match.
+quality_has_line() {
+  case $'\n'"$1" in
+    *$'\n'"$2"*) return 0 ;;
+  esac
+  return 1
+}
+
 # quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
 # mutator on one file against the coverage already written, print its output,
 # pass its site log through quality_mutate_waive and append that verdict and
@@ -794,12 +805,12 @@ quality_mutate_file() {
       echo "quality: $file: mutator reported a surviving mutant the waiver pass could not read; no waiver applied" >&2
       verdict=$(grep '^SURVIVED' "$one" || true)
       code=3
-    elif printf '%s\n' "$verdict" | grep -q '^SURVIVED'; then
+    elif quality_has_line "$verdict" SURVIVED; then
       code=3
     else
       code=0
     fi
-    if printf '%s\n' "$verdict" | grep -qE '^(STALE|MALFORMED)'; then
+    if quality_has_line "$verdict" STALE || quality_has_line "$verdict" MALFORMED; then
       QUALITY_MUTATE_WAIVER=1
     fi
     # The SURVIVED lines are already in mutator's output above.

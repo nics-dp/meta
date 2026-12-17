@@ -490,6 +490,28 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertIn("== a.go (exit 3)", report)
                 self.assertNotIn("WAIVED", report)
 
+    def test_many_survivors_still_fail(self):
+        # More verdict text than a pipe buffer holds: the checks must read all
+        # of it, with or without a marker in the file.
+        sites = "".join(f"SURVIVED  a.go:{n} + -> -\n" for n in range(3, 10003))
+        for marker in ("", ' //mutate:equivalent "1 -> 0" reason'):
+            with self.subTest(marker=marker):
+                code, out, report = self.run_file(
+                    f"package a\n\nvar x = n + 1{marker}\n",
+                    sites + ("SURVIVED  a.go:3 1 -> 0\n" if marker else ""),
+                )
+                self.assertEqual(code, 1, out[-400:])
+                self.assertIn("surviving mutants", out)
+                self.assertIn("== a.go (exit 3)", report)
+
+    def test_stale_waiver_after_many_lines_still_fails(self):
+        sites = "".join(f"KILLED    a.go:{n} + -> -\n" for n in range(4, 10004))
+        code, out, report = self.run_file(
+            'package a\n\nvar x = n + 1 //mutate:equivalent "+ -> *" typo\n', sites
+        )
+        self.assertEqual(code, 1, out[-400:])
+        self.assertIn("STALE     a.go:3", report)
+
     def test_file_without_a_marker_reports_as_before(self):
         code, out, report = self.run_file(
             "package a\nvar x = n + 1\n",
