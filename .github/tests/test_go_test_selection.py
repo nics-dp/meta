@@ -8,8 +8,8 @@ quality_go_test_command for one file.
 
 A package is judged by its own tests and by the mirrored package under test/.
 A package with tests of its own and no mirror of its own also gets every
-ancestor package that holds a test and the nearest test/<ancestor> tree, never
-test/ itself: a repository may keep the black-box tests of a package tree at
+ancestor package that holds a test, the module root's package included, and
+the nearest test/<ancestor> tree, never test/ itself: a repository may keep the black-box tests of a package tree at
 its top only, and the package's white-box tests alone would report every
 mutant those tests kill as survived. A package with no test of its own gets no
 ancestor and falls back to the whole suite unless it has a mirror. A mirror
@@ -161,6 +161,40 @@ class GoTestSelectionTest(unittest.TestCase):
         self.add_tests("test/other")
         targets, _ = self.targets(file)
         self.assertEqual(targets, ["./pkg/inner"])
+
+    def test_module_root_package_is_the_last_ancestor(self):
+        (self.repo / "root_test.go").write_text(
+            'package m_test\n\nimport "testing"\n\nfunc TestRoot(t *testing.T) {}\n'
+        )
+        self.add_tests("test/other")
+        top = self.source("pkg")
+        self.add_tests("pkg")
+        deep = self.source("a/b")
+        self.add_tests("a/b")
+        targets, _ = self.targets(top)
+        self.assertEqual(targets, ["./pkg", "./"])
+        targets, _ = self.targets(deep)
+        self.assertEqual(targets, ["./a/b", "./"])
+
+    def test_module_root_file_is_not_its_own_ancestor(self):
+        (self.repo / "m.go").write_text("package m\n\n// V is a value.\nvar V = 1\n")
+        (self.repo / "root_test.go").write_text(
+            'package m_test\n\nimport "testing"\n\nfunc TestRoot(t *testing.T) {}\n'
+        )
+        targets, _ = self.targets("m.go")
+        self.assertEqual(targets, ["./"])
+
+    def test_nested_module_root_package_is_the_last_ancestor(self):
+        nested = self.repo / "tools"
+        self.module(nested, "ex.com/tools")
+        (nested / "tools_test.go").write_text(
+            'package tools_test\n\nimport "testing"\n\nfunc TestRoot(t *testing.T) {}\n'
+        )
+        file = self.source("gen", nested)
+        self.add_tests("gen", nested)
+        targets, prefix = self.targets(f"tools/{file}")
+        self.assertEqual(targets, ["./gen", "./"])
+        self.assertEqual(prefix[:2], ["cd", "tools"])
 
     def test_no_own_tests_and_no_mirror_falls_back_to_the_whole_suite(self):
         file = self.source("compiler/usecase/strategy")
