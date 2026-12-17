@@ -322,6 +322,8 @@ class AtomWaiverTest(unittest.TestCase):
             # TypeScript one: neither ends the string scan.
             "c.py": "x = n // 2 + 1; note = '#mutate:equivalent \"+ -> -\" capacity only'\n",
             "b.ts": "const x = this.#n + 1, s = '//mutate:equivalent \"+ -> -\" capacity only'\n",
+            # An escaped backquote does not end a template literal.
+            "c.ts": 'const x = n + 1, s = `a\\`b //mutate:equivalent "+ -> -" capacity only`\n',
         }
         for name, source in cases.items():
             with self.subTest(name=name):
