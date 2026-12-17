@@ -8,7 +8,9 @@ ends with quality_mutate_exit, as the go:, py: and node: mutate atoms do.
 
 A SURVIVED site is waived only by a marker on its own line, in a comment, that
 names its exact mutation and gives a reason; any other survivor still fails
-the atom. A waiver whose mutation no site on the line has, or whose site is
+the atom. The same text inside a string literal is not a marker, while a
+comment that follows a closed string, a floor division or an earlier comment
+still is. A waiver whose mutation no site on the line has, or whose site is
 uncovered, is stale and fails the atom; one whose site was killed is a notice
 and does not. A marker with no mutation or no reason is malformed: it waives
 nothing and fails the atom. A run mutator did not judge (a failing baseline)
@@ -189,6 +191,40 @@ class MutateWaiversTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("SURVIVED  a.go:2 + -> -", report)
         self.assertNotIn("Waivers:", report)
+
+    def test_marker_inside_a_string_literal_is_not_a_waiver(self):
+        cases = {
+            "a.py": "x = n + 1; note = '#mutate:equivalent \"+ -> -\" capacity only'\n",
+            "b.py": 'x = n + 1; note = "# mutate:equivalent \\"+ -> -\\" capacity only"\n',
+            "a.go": "var x = n + 1; var s = `//mutate:equivalent \"+ -> -\" capacity only`\n",
+            "a.ts": "const x = n + 1, s = 'it\\'s //mutate:equivalent \"+ -> -\" capacity only'\n",
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                code, out, report = self.run_file(
+                    source, f"SURVIVED  {name}:1 + -> -\n", name=name
+                )
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"SURVIVED  {name}:1 + -> -", report)
+                self.assertNotIn("WAIVED", report)
+                self.assertNotIn("Waivers:", report)
+
+    def test_comment_after_a_closed_string_is_still_a_waiver(self):
+        cases = {
+            "a.py": 'x = "it\'s" + n + 1  # mutate:equivalent "+ -> -" reason\n',
+            "b.py": "x = n // 2 + 1  # mutate:equivalent \"+ -> -\" reason\n",
+            "c.py": "x = n + 1  # don't drop this  # mutate:equivalent \"+ -> -\" reason\n",
+            "a.go": "var x = '\"' + n + 1 //mutate:equivalent \"+ -> -\" reason\n",
+            "a.ts": 'const x = "a//b".length + n + 1 //mutate:equivalent "+ -> -" reason\n',
+            "b.ts": "const x = this.#n + 1 //mutate:equivalent \"+ -> -\" reason\n",
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                code, out, report = self.run_file(
+                    source, f"SURVIVED  {name}:1 + -> -\n", name=name
+                )
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"WAIVED    {name}:1 + -> -  # reason", report)
 
     def test_hash_comment_and_a_deletion_are_waived(self):
         code, out, report = self.run_file(

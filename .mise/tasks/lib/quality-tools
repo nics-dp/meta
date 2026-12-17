@@ -436,8 +436,9 @@ quality_go_expand_tests() {
 #   - the package itself, when it holds a test file;
 #   - the black-box mirror test/<rel>/..., when that directory exists;
 #   - for a package with tests of its own, every ancestor package that holds a
-#     test file, and, when test/<rel> does not exist, the nearest existing
-#     test/<ancestor>/... instead. A repository may keep the tests of a package
+#     test file, up to and including the package at <root>, and, when
+#     test/<rel> does not exist, the nearest existing test/<ancestor>/...
+#     instead. A repository may keep the tests of a package
 #     tree at its top only (compiler/compiler_test.go and test/compiler/ for
 #     compiler/repository), and the package's own white-box tests alone would
 #     leave every mutant those tests kill reported as survived.
@@ -463,6 +464,11 @@ quality_go_package_tests() {
       ls -- "$root/$up"/*_test.go >/dev/null 2>&1 && printf './%s\n' "$up"
       [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="./test/$up/..."
     done
+    # The loop stops at the top directory of <rel>; the package at <root> is
+    # the last ancestor. It has no test/ mirror to take: that would be test/.
+    if [ -n "$rel" ] && ls -- "$root"/*_test.go >/dev/null 2>&1; then
+      printf './\n'
+    fi
   fi
   [ -n "$mirror" ] || return 0
   expanded=$(quality_go_expand_tests "$root" "$mod" "$mirror") || {
@@ -738,7 +744,10 @@ quality_crap_score() {
 # The marker follows the comment opener (// or #); each quoted string is a
 # mutation as the site log spells it (`<original> -> <mutant>`, or `delete
 # <original>`), and the rest of the line is the reason. A SURVIVED site on that
-# line with one of those mutations is waived. Printed, one line each:
+# line with one of those mutations is waived. A marker whose opener sits inside
+# a string literal that opens and closes on that line ("...", single-quoted or
+# backquoted) is source text, not a waiver, and is ignored. Printed, one line
+# each:
 #
 #   SURVIVED   a survivor no waiver covers, as mutator printed it
 #   WAIVED     a survivor a waiver covers, with the reason
@@ -757,8 +766,27 @@ quality_crap_score() {
 quality_mutate_waive() {
   # shellcheck disable=SC2016
   awk '
+    # in_string(text, upto): whether position upto of text falls inside a
+    # string literal opened earlier on the line. A comment that starts before
+    # upto ends the scan: nothing after it is a string. \047 is a single quote.
+    function in_string(text, upto,   i, c, q) {
+      q = ""
+      for (i = 1; i < upto; i++) {
+        c = substr(text, i, 1)
+        if (q == "") {
+          if (c == "#" || (c == "/" && substr(text, i + 1, 1) == "/")) return 0
+          if (c == "\"" || c == "\047" || c == "`") q = c
+        } else if (c == "\\" && q != "`") {
+          i++
+        } else if (c == q) {
+          q = ""
+        }
+      }
+      return q != ""
+    }
     FILENAME == ARGV[1] {
       if (!match($0, /(\/\/|#)[ \t]*mutate:equivalent/)) next
+      if (in_string($0, RSTART)) next
       markers++
       rest = substr($0, RSTART + RLENGTH)
       named = 0
