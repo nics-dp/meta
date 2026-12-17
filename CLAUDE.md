@@ -177,6 +177,12 @@ before changing any of these; the mechanism is in the code, the history in
   levels down, outside vendor/, test/, testdata/), because its files are scored
   but the root's run cannot reach them; go:mutate judges those files with the
   nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
+  go:mutate judges a file with its package's own tests and the mirrored
+  `test/<package>`; a package with tests of its own and no mirror also gets
+  each ancestor package's tests and the nearest `test/<ancestor>`, because a
+  repository may keep a package tree's tests at its top only. Do not narrow
+  this to the package alone: every mutant only those tests kill would be
+  reported as survived.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
@@ -194,7 +200,8 @@ before changing any of these; the mechanism is in the code, the history in
   timed-out test run as a kill.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
   `python3 .github/tests/test_quality_shard.py`,
-  `python3 .github/tests/test_mutate_waivers.py`.
+  `python3 .github/tests/test_mutate_waivers.py`,
+  `python3 .github/tests/test_go_test_selection.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
