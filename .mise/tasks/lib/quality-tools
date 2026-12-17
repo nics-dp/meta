@@ -741,7 +741,9 @@ quality_crap_score() {
 #
 #   rels := make([]string, 0, 1+len(xs)) //mutate:equivalent "1 -> 0" "+ -> -" capacity only
 #
-# The marker follows the comment opener (// or #); each quoted string is a
+# The marker follows the comment opener of the file's language (# in a .py
+# file, // in any other: a # there is a private field and a // in Python a
+# floor division, neither a comment); each quoted string is a
 # mutation as the site log spells it (`<original> -> <mutant>`, or `delete
 # <original>`), and the rest of the line is the reason. A SURVIVED site on that
 # line with one of those mutations is waived. A marker whose opener sits inside
@@ -774,7 +776,7 @@ quality_mutate_waive() {
       for (i = 1; i < upto; i++) {
         c = substr(text, i, 1)
         if (q == "") {
-          if (c == "#" || (c == "/" && substr(text, i + 1, 1) == "/")) return 0
+          if (hash ? c == "#" : (c == "/" && substr(text, i + 1, 1) == "/")) return 0
           if (c == "\"" || c == "\047" || c == "`") q = c
         } else if (c == "\\" && q != "`") {
           i++
@@ -784,8 +786,11 @@ quality_mutate_waive() {
       }
       return q != ""
     }
+    BEGIN { hash = (ARGV[1] ~ /\.py$/) }
     FILENAME == ARGV[1] {
-      if (!match($0, /(\/\/|#)[ \t]*mutate:equivalent/)) next
+      # A CRLF file keeps its \r in $0; it is not part of the reason.
+      sub(/\r$/, "")
+      if (hash ? !match($0, /#[ \t]*mutate:equivalent/) : !match($0, /\/\/[ \t]*mutate:equivalent/)) next
       if (in_string($0, RSTART)) next
       markers++
       rest = substr($0, RSTART + RLENGTH)
