@@ -7,12 +7,16 @@ temporary git repository, sources lib/quality-tools and prints
 quality_go_test_command for one file.
 
 A package is judged by its own tests and by the mirrored package under test/.
-A package with tests of its own and no mirror of its own also gets every
-ancestor package that holds a test, the module root's package included, and
-the nearest test/<ancestor> tree, never test/ itself: a repository may keep the black-box tests of a package tree at
+A package with tests of its own also gets every ancestor package that holds a
+test, the module root's package included, whether or not it has a mirror, and,
+when it has no mirror of its own, the nearest test/<ancestor> tree in its
+place, never test/ itself: a repository may keep the black-box tests of a package tree at
 its top only, and the package's white-box tests alone would report every
 mutant those tests kill as survived. A package with no test of its own gets no
-ancestor and falls back to the whole suite unless it has a mirror. A mirror
+ancestor and falls back to the whole suite unless it has a mirror. Whether a
+directory holds a test is decided under GO_TEST_TAGS: a directory whose test
+files the active build tags exclude is not selected, as a package, an ancestor
+or a mirror. A mirror
 reaches the command as explicit directories, one per package that holds a
 test, never as a ...-pattern. A file in a nested module gets the same
 selection inside that module, run from its directory.
@@ -59,16 +63,18 @@ class GoTestSelectionTest(unittest.TestCase):
         (d / f"{pkg}.go").write_text(f"package {pkg}\n\n// V is a value.\nvar V = 1\n")
         return f"{rel}/{pkg}.go"
 
-    def add_tests(self, rel, base=None):
+    def add_tests(self, rel, base=None, tag=None):
         d = (base or self.repo) / rel
         d.mkdir(parents=True, exist_ok=True)
         pkg = d.name
+        constraint = f"//go:build {tag}\n\n" if tag else ""
         (d / f"{pkg}_test.go").write_text(
-            f'package {pkg}_test\n\nimport "testing"\n\nfunc TestV(t *testing.T) {{}}\n'
+            f'{constraint}package {pkg}_test\n\nimport "testing"\n\nfunc TestV(t *testing.T) {{}}\n'
         )
 
-    def targets(self, file, expect=0):
-        """The go test command's words for <file>, and what came before go test."""
+    def targets(self, file, expect=0, tags=""):
+        """The go test command's test directories for <file>, and what came
+        before go test."""
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
         env = {
             k: v
@@ -81,7 +87,7 @@ class GoTestSelectionTest(unittest.TestCase):
             GOWORK="off",
             GOFLAGS="",
             GO_TEST_MOD="mod",
-            GO_TEST_TAGS="",
+            GO_TEST_TAGS=tags,
             GO_TEST_PATHS="./...",
         )
         result = subprocess.run(
@@ -90,7 +96,8 @@ class GoTestSelectionTest(unittest.TestCase):
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         words = shlex.split(result.stdout)
         at = words.index("-count=1")
-        return words[at + 1 :], words[: words.index("go")]
+        dirs = [w for w in words[at + 1 :] if not w.startswith("-tags=")]
+        return dirs, words[: words.index("go")]
 
     def test_own_tests_and_same_path_mirror(self):
         file = self.source("internal/calc")
@@ -118,6 +125,51 @@ class GoTestSelectionTest(unittest.TestCase):
         self.assertEqual(
             targets, ["./compiler/repository", "./compiler", "./test/compiler"]
         )
+
+    def test_ancestor_package_joins_even_with_a_same_path_mirror(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.source("compiler")
+        self.add_tests("compiler")
+        self.add_tests("test/compiler/repository")
+        self.add_tests("test/compiler")
+        targets, _ = self.targets(file)
+        self.assertEqual(
+            targets,
+            ["./compiler/repository", "./compiler", "./test/compiler/repository"],
+        )
+
+    def test_ancestor_whose_tests_the_build_tags_exclude_is_not_a_target(self):
+        file = self.source("anc/pkg")
+        self.add_tests("anc/pkg")
+        # anc/ holds nothing but a test file behind a build tag: without the
+        # tag go test cannot run the directory at all.
+        self.add_tests("anc", tag="integration")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./anc/pkg"])
+        targets, _ = self.targets(file, tags="integration")
+        self.assertEqual(targets, ["./anc/pkg", "./anc"])
+
+    def test_mirror_whose_tests_the_build_tags_exclude_adds_nothing(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.add_tests("test/compiler", tag="integration")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./compiler/repository"])
+        targets, _ = self.targets(file, tags="integration")
+        self.assertEqual(targets, ["./compiler/repository", "./test/compiler"])
+
+    def test_own_tests_the_build_tags_exclude_do_not_count_as_own(self):
+        file = self.source("pkg/inner")
+        self.add_tests("pkg/inner", tag="integration")
+        self.source("pkg")
+        self.add_tests("pkg")
+        self.add_tests("other")
+        # No test of its own under the active tags: no ancestor, whole suite.
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./other", "./pkg"])
+        targets, _ = self.targets(file, tags="integration")
+        self.assertEqual(targets, ["./pkg/inner", "./pkg"])
 
     def test_ancestor_without_tests_is_not_a_target(self):
         file = self.source("compiler/repository")
@@ -201,8 +253,14 @@ class GoTestSelectionTest(unittest.TestCase):
         self.source("compiler")
         self.add_tests("compiler")
         self.add_tests("test/compiler")
+        # Outside the package's own tree: only the whole-suite fallback takes
+        # these, an ancestor selection would not.
+        self.add_tests("other")
+        self.add_tests("test/unrelated")
         targets, _ = self.targets(file)
-        self.assertEqual(targets, ["./compiler", "./test/compiler"])
+        self.assertEqual(
+            targets, ["./compiler", "./other", "./test/compiler", "./test/unrelated"]
+        )
 
     def test_mirror_without_a_test_falls_back_to_the_whole_suite(self):
         file = self.source("internal/calc")

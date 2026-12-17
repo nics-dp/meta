@@ -8,8 +8,9 @@ as the go:, py: and node: mutate atoms do: it sources lib/quality-tools, runs
 quality_mutate_file on one source file and ends with quality_mutate_exit. A
 stub uvx prints a canned site log in place of mutator and hands every other
 call to the real uvx, so the waiver pass parses the source with the real
-tree-sitter grammars; those cases need uvx on PATH (and, the first time, the
-network to install the grammar package) and are skipped without it.
+tree-sitter grammars; those cases need a uvx that runs from a directory
+outside any project (and, the first time, the network to install the grammar
+package) and are skipped without one.
 
 A SURVIVED site is waived only by a marker on its own line, in a line comment,
 that names its exact mutation and gives a reason; any other survivor still
@@ -39,7 +40,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / ".mise/tasks/lib/quality-tools"
 SCRIPT = ROOT / ".mise/tasks/lib/mutate-waive.py"
-REAL_UVX = shutil.which("uvx")
+
+
+def find_uvx():
+    """A uvx that runs from a directory outside any project, or None. The
+    first uvx on PATH can be a version manager's shim that only works where
+    the tool is activated; from a temporary repository it falls back to the
+    next uvx on PATH, which would be the stub these cases put in front."""
+    found = shutil.which("uvx")
+    if found is None:
+        return None
+    with tempfile.TemporaryDirectory() as elsewhere:
+        try:
+            probe = subprocess.run(
+                [found, "--version"], cwd=elsewhere, capture_output=True, timeout=120
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return found if probe.returncode == 0 else None
+
+
+REAL_UVX = find_uvx()
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 STUB = """#!/usr/bin/env bash
 for arg in "$@"; do
@@ -52,7 +73,9 @@ if [ -n "${STUB_WAIVE_EXIT:-}" ]; then
   printf '%s' "${STUB_WAIVE_OUT:-}"
   exit "$STUB_WAIVE_EXIT"
 fi
-exec "$REAL_UVX" "$@"
+# The real uvx runs with the PATH the test started with, so a shim that looks
+# for the next uvx on PATH does not find this stub again.
+PATH="$STUB_ORIG_PATH" exec "$REAL_UVX" "$@"
 """
 DRIVER = """
 set -euo pipefail
@@ -145,6 +168,19 @@ class VerdictTest(unittest.TestCase):
             ],
         )
 
+    def test_stale_wins_over_notice_in_either_log_order(self):
+        comments = [(2, '//mutate:equivalent "+ -> -" reason')]
+        for log in (
+            "KILLED    a.go:2 + -> -\nUNCOVERED a.go:2 + -> -\n",
+            "UNCOVERED a.go:2 + -> -\nKILLED    a.go:2 + -> -\n",
+        ):
+            with self.subTest(log=log):
+                lines, passed = self.verdict(comments, log)
+                self.assertFalse(passed)
+                self.assertEqual(
+                    lines[0], 'STALE     a.go:2 "+ -> -": the site with this mutation is UNCOVERED'
+                )
+
     def test_notice_alone_passes(self):
         lines, passed = self.verdict(
             [(2, '//mutate:equivalent "+ -> -" reason')], "KILLED    a.go:2 + -> -\n"
@@ -164,7 +200,7 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(lines, [])
 
 
-@unittest.skipIf(REAL_UVX is None, "uvx not on PATH")
+@unittest.skipIf(REAL_UVX is None, "no uvx on PATH that runs outside a project")
 class AtomWaiverTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -196,6 +232,7 @@ class AtomWaiverTest(unittest.TestCase):
             STUB_SITE_LOG=str(log),
             STUB_EXIT=str(mutator_exit),
             REAL_UVX=REAL_UVX,
+            STUB_ORIG_PATH=os.environ["PATH"],
             # Preset revisions skip quality_resolve_heads' network lookup.
             QUALITY_CRAPPER_REV="0" * 40,
             QUALITY_MUTATOR_REV="0" * 40,
