@@ -16,17 +16,23 @@ the language allows before it still is. The marker follows a comment opener
 (`//`, or `#` in Python), at the start of the comment or after another
 directive in it (`//nolint:x //mutate:equivalent ...`). Each quoted string is
 a mutation as the site log spells it (`<original> -> <mutant>`, or `delete
-<original>`), and the rest of the comment is the reason.
+<original>`), and the rest of the comment is the reason. A mutation that itself
+holds a double quote cannot be named; mutator's operator, boolean and 0/1
+mutations hold none.
 
 Printed, one line each:
 
     SURVIVED   a survivor no waiver covers, as mutator printed it
     WAIVED     a survivor a waiver covers, with the reason
-    STALE      a named mutation that no site on the line has, or whose site is
-               not covered, so nothing shows it still survives
+    STALE      a named mutation that no site on the line has, or that a site
+               there has with a status other than SURVIVED or KILLED (not
+               covered), so nothing shows it still survives
     NOTICE     a named mutation whose site was killed. It does not fail:
                mutator counts a timed-out test run as a kill, so a mutant no
                test can kill is still reported killed now and then
+
+Two sites on one line can share a mutation. STALE then wins over NOTICE,
+whatever order the log lists them in.
     MALFORMED  a marker that names no mutation or gives no reason; it waives
                nothing
     Waivers:   the counts, when the file has a marker
@@ -41,6 +47,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # The grammar for each extension the mutation atoms hand to mutator.
 GRAMMARS = {
@@ -58,6 +65,11 @@ GRAMMARS = {
 MARKER = "mutate:equivalent"
 SITE = re.compile(r"^([A-Z]+) +(\S+):(\d+)(?: (.*))?$")
 QUOTED = re.compile(r'\s*"([^"]*)"')
+
+
+class Waiver(NamedTuple):
+    mutations: list[str]
+    reason: str
 
 
 def line_comments(path: Path) -> list[tuple[int, str]]:
@@ -83,9 +95,9 @@ def line_comments(path: Path) -> list[tuple[int, str]]:
 
 
 def parse_markers(comments: list[tuple[int, str]]):
-    """Split comments into waivers {line: (mutations, reason)} and malformed
-    [(line, why)]. A comment with no marker is neither."""
-    waivers: dict[int, tuple[list[str], str]] = {}
+    """Split comments into waivers {line: Waiver} and malformed [(line, why)].
+    A comment with no marker is neither."""
+    waivers: dict[int, Waiver] = {}
     malformed: list[tuple[int, str]] = []
     for line, text in comments:
         opener = "#" if text.startswith("#") else "//"
@@ -103,16 +115,19 @@ def parse_markers(comments: list[tuple[int, str]]):
         elif not reason:
             malformed.append((line, "gives no reason"))
         else:
-            waivers[line] = (mutations, reason)
+            waivers[line] = Waiver(mutations, reason)
     return waivers, malformed
 
 
 def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[list[str], bool]:
     """The verdict lines for one file and whether the gate passes."""
     waivers, malformed = parse_markers(comments)
-    wanted = {(line, m) for line, (mutations, _) in waivers.items() for m in mutations}
-    used: set[tuple[int, str]] = set()
-    other: dict[tuple[int, str], str] = {}
+    # (line, mutation) pairs: the ones a waiver names, the named ones that
+    # waived a survivor, and the statuses of the named ones that did not
+    # survive.
+    named = {(line, m) for line, waiver in waivers.items() for m in waiver.mutations}
+    waived_pairs: set[tuple[int, str]] = set()
+    not_survived: dict[tuple[int, str], set[str]] = {}
     out: list[str] = []
     survived = waived = 0
     for raw in log.splitlines():
@@ -120,29 +135,30 @@ def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[lis
         if site is None:
             continue
         status, where, line, description = site.group(1), site.group(2), int(site.group(3)), site.group(4) or ""
-        key = (line, description)
+        pair = (line, description)
         if status != "SURVIVED":
-            if key in wanted:
-                other[key] = status
-        elif key in wanted:
-            used.add(key)
+            if pair in named:
+                not_survived.setdefault(pair, set()).add(status)
+        elif pair in named:
+            waived_pairs.add(pair)
             waived += 1
-            out.append(f"WAIVED    {where}:{line} {description}  # {waivers[line][1]}")
+            out.append(f"WAIVED    {where}:{line} {description}  # {waivers[line].reason}")
         else:
             survived += 1
             out.append(raw)
     stale = 0
     for line in sorted(waivers):
-        for mutation in waivers[line][0]:
-            key = (line, mutation)
-            if other.get(key) == "KILLED":
+        for mutation in waivers[line].mutations:
+            pair = (line, mutation)
+            unproven = sorted(not_survived.get(pair, set()) - {"KILLED"})
+            if unproven:
+                stale += 1
+                out.append(f'STALE     {source}:{line} "{mutation}": the site with this mutation is {unproven[0]}')
+            elif pair in not_survived:
                 out.append(
                     f'NOTICE    {source}:{line} "{mutation}" is waived, and a site with this mutation was killed'
                 )
-            elif key in other:
-                stale += 1
-                out.append(f'STALE     {source}:{line} "{mutation}": the site with this mutation is {other[key]}')
-            elif key not in used:
+            elif pair not in waived_pairs:
                 stale += 1
                 out.append(f'STALE     {source}:{line} "{mutation}": no site on this line has this mutation')
     for line, why in malformed:

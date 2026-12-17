@@ -433,49 +433,66 @@ quality_go_expand_tests() {
 # a mutant of the package <rel> (its directory from <root>, the module root or
 # a nested module's directory), one per line as ./-relative paths from <root>:
 #
-#   - the package itself, when it holds a test file;
+#   - the package itself, when it holds a test;
 #   - the black-box mirror test/<rel>/..., when that directory exists;
 #   - for a package with tests of its own, every ancestor package that holds a
-#     test file, up to and including the package at <root>, and, when
-#     test/<rel> does not exist, the nearest existing test/<ancestor>/...
-#     instead. A repository may keep the tests of a package
-#     tree at its top only (compiler/compiler_test.go and test/compiler/ for
-#     compiler/repository), and the package's own white-box tests alone would
-#     leave every mutant those tests kill reported as survived.
+#     test, up to and including the package at <root>, whether or not it has a
+#     mirror; and, when test/<rel> does not exist, the nearest existing
+#     test/<ancestor>/... in the mirror's place. A repository may keep the
+#     tests of a package tree at its top only (compiler/compiler_test.go and
+#     test/compiler/ for compiler/repository), and the package's own white-box
+#     tests alone would leave every mutant those tests kill reported as
+#     survived.
+#
+# "Holds a test" is go list's answer under GO_TEST_TAGS, for the package, its
+# ancestors and the mirror alike (quality_go_expand_tests over the whole
+# module), not the presence of a *_test.go file: a directory whose test files
+# the active build tags all exclude is not a package go test can run, and
+# naming it would fail the baseline.
 #
 # A package with no test of its own gets no ancestor: with no mirror either it
 # prints nothing, and the caller falls back to the whole suite, which holds
 # those ancestors already. test/ itself is never taken as an ancestor mirror.
-# The mirror is expanded through quality_go_expand_tests, so the worker gets
-# explicit directories and a mirror that holds no test adds nothing. Returns 1
-# when go list fails.
+# Every line is an explicit directory, so the worker never gets a ...-pattern.
+# Returns 1 when go list fails.
 quality_go_package_tests() {
-  local root=$1 rel=$2 mod=$3 own=0 up mirror="" expanded
+  local root=$1 rel=$2 mod=$3 own=0 up mirror="" tested t
   [ "$rel" = . ] && rel=""
-  if ls -- "$root/${rel:-.}"/*_test.go >/dev/null 2>&1; then
-    own=1
-    printf './%s\n' "$rel"
-  fi
-  [ -d "$root/test/$rel" ] && mirror="./test/${rel:+$rel/}..."
+  tested=$(quality_go_expand_tests "$root" "$mod" "./...") || {
+    echo "quality: go list ./... failed in $root" >&2
+    return 1
+  }
+  # quality_go_expand_tests names the package at <root> "./."
+  tested=$'\n'$tested$'\n'
+  case $tested in
+    *$'\n'"./${rel:-.}"$'\n'*)
+      own=1
+      printf './%s\n' "$rel" ;;
+  esac
+  [ -d "$root/test/$rel" ] && mirror="test${rel:+/$rel}"
   if [ "$own" -eq 1 ]; then
     up=$rel
     while [ "$up" != "${up%/*}" ]; do
       up=${up%/*}
-      ls -- "$root/$up"/*_test.go >/dev/null 2>&1 && printf './%s\n' "$up"
-      [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="./test/$up/..."
+      case $tested in
+        *$'\n'"./$up"$'\n'*) printf './%s\n' "$up" ;;
+      esac
+      [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="test/$up"
     done
     # The loop stops at the top directory of <rel>; the package at <root> is
     # the last ancestor. It has no test/ mirror to take: that would be test/.
-    if [ -n "$rel" ] && ls -- "$root"/*_test.go >/dev/null 2>&1; then
-      printf './\n'
+    if [ -n "$rel" ]; then
+      case $tested in
+        *$'\n'./.$'\n'*) printf './\n' ;;
+      esac
     fi
   fi
   [ -n "$mirror" ] || return 0
-  expanded=$(quality_go_expand_tests "$root" "$mod" "$mirror") || {
-    echo "quality: go list $mirror failed in $root" >&2
-    return 1
-  }
-  [ -z "$expanded" ] || printf '%s\n' "$expanded"
+  while IFS= read -r t; do
+    case "$t" in
+      "./$mirror"|"./$mirror"/*) printf '%s\n' "$t" ;;
+    esac
+  done <<< "$tested"
 }
 
 # quality_go_test_command <file>: the test command mutator runs for one Go

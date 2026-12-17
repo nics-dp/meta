@@ -179,11 +179,13 @@ before changing any of these; the mechanism is in the code, the history in
   but the root's run cannot reach them; go:mutate judges those files with the
   nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
   go:mutate judges a file with its package's own tests and the mirrored
-  `test/<package>`; a package with tests of its own and no mirror also gets
-  each ancestor package's tests and the nearest `test/<ancestor>`, because a
-  repository may keep a package tree's tests at its top only. Do not narrow
-  this to the package alone: every mutant only those tests kill would be
-  reported as survived.
+  `test/<package>`; a package with tests of its own also gets each ancestor
+  package's tests, mirror or not, and, when it has no mirror, the nearest
+  `test/<ancestor>` in its place, because a repository may keep a package
+  tree's tests at its top only. Whether a directory holds a test is go list's
+  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file. Do not
+  narrow this to the package alone: every mutant only those tests kill would
+  be reported as survived.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
