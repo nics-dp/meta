@@ -7,14 +7,13 @@
 #USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # Each mutant is judged by the test files that import its module, else the
-# whole suite (lib/quality-tools quality_py_test_command), run by the
-# project's own interpreter, with coverage from py:test's suite so uncovered
-# lines are reported, not mutated. A surviving mutant (mutator exit 3) or a
-# failing baseline (exit 2) fails the atom, except a survivor waived on its own
-# line by a `mutate:equivalent` comment; a stale or malformed waiver fails it
-# too (lib/quality-tools quality_mutate_waive). Outside a pull request, with no
-# files named, there is nothing to mutate: a whole-project run is too slow for
-# CI and is run by hand.
+# whole suite (lib/quality-tools quality_py_test_command), run by the project's
+# own interpreter, with coverage from py:test's suite so uncovered lines are
+# reported, not mutated. A surviving mutant (mutator exit 3) or a failing
+# baseline (exit 2) fails the atom, except a survivor waived on its own line by
+# a `mutate:equivalent` comment; a stale or malformed waiver fails it too
+# (lib/mutate-waive.py). Outside a pull request, with no files named, there is
+# nothing to mutate: a whole-project run is too slow for CI and is run by hand.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), so n jobs split one run's files.

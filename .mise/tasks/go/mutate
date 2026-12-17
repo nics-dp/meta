@@ -11,13 +11,13 @@
 # packages and of the mirrored package under test/ (the nearest test/<ancestor>
 # when the package has no mirror of its own), else every test directory a
 # ...-pattern expands to (lib/quality-tools quality_go_package_tests,
-# quality_go_test_command, quality_go_expand_tests), with
-# coverage from go:test's run so uncovered lines are reported, not mutated.
-# A surviving mutant (mutator exit 3) or a failing baseline (exit 2) fails the
-# atom, except a survivor waived on its own line by a `mutate:equivalent`
-# comment; a stale or malformed waiver fails it too (lib/quality-tools
-# quality_mutate_waive). Outside a pull request, with no files named, there is nothing to
-# mutate: a whole-module run is too slow for CI and is run by hand.
+# quality_go_test_command, quality_go_expand_tests), with coverage from
+# go:test's run so uncovered lines are reported, not mutated. A surviving
+# mutant (mutator exit 3) or a failing baseline (exit 2) fails the atom, except
+# a survivor waived on its own line by a `mutate:equivalent` comment; a stale
+# or malformed waiver fails it too (lib/mutate-waive.py). Outside a pull
+# request, with no files named, there is nothing to mutate: a whole-module run
+# is too slow for CI and is run by hand.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
