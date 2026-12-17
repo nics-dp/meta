@@ -30,7 +30,8 @@ and the polyrepo map before judging blast radius).
   `lib/` holds sourced helpers, not tasks (`ci-isolate`,
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
-  `imp:check` runs.
+  `imp:check` runs, and `mutate-waive.py`, the waiver pass of the mutation
+  atoms.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -197,7 +198,10 @@ before changing any of these; the mechanism is in the code, the history in
   waiver no surviving or killed site matches, or one with no mutation or no
   reason, fails the atom, so the waivers cannot outlive the code they excuse.
   A waived mutant reported killed is only a notice, because mutator counts a
-  timed-out test run as a kill.
+  timed-out test run as a kill. `lib/mutate-waive.py` takes the comments from
+  the file's tree-sitter grammar, in the environment crapper and mutator
+  parse with; do not go back to matching the source text line by line, which
+  reads marker text inside a string or a template literal as a waiver.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
   `python3 .github/tests/test_quality_shard.py`,
   `python3 .github/tests/test_mutate_waivers.py`,
