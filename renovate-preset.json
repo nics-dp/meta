@@ -435,6 +435,26 @@
       "automergeType": "pr"
     },
     {
+      "description": "Bump callers' nics-dp/meta reusable workflow pins (`uses: nics-dp/meta/.github/workflows/<file>.yml@<sha> # main`) as soon as meta's main moves. These are our own workflows, reviewed when they landed on meta, so they skip the release-age wait (the opengrep policy exempts exactly this datasource and package) and the Monday schedule; the automerge rule above merges them once the PR's checks pass. A branch comment sends the ref to the github-digest datasource. meta's own calls to its reusables stay on @main, so merging a bump here cannot start another one.",
+      "matchDatasources": [
+        "github-digest"
+      ],
+      "matchPackageNames": [
+        "nics-dp/meta"
+      ],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "workflow"
+      ],
+      "groupName": "meta reusable workflows",
+      "minimumReleaseAge": null,
+      "schedule": [
+        "at any time"
+      ]
+    },
+    {
       "description": "Never automerge a major update. Kept last in the preset so no earlier rule re-enables it; a consuming repository rule that sets automerge true must restrict itself with matchUpdateTypes or add its own major rule after it, because repository rules are applied after the preset.",
       "matchUpdateTypes": [
         "major"
