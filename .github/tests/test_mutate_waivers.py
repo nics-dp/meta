@@ -27,7 +27,8 @@ failing baseline) reads no waiver, a survivor mutator reports in a form the
 gate cannot read fails the file with no waiver applied, and so does a source
 the waiver pass cannot parse, or a waiver pass whose exit status and verdict
 disagree. The job-summary report carries the verdict
-lines, with a line of its own when the pass failed, and a file with no marker
+lines, with a line of its own when the pass failed or could not read a
+survivor, and a file with no marker
 gets no waiver line at all. A killed mutant's waiver is also a warning
 annotation under GitHub Actions. One atom run over several files fails when
 any of them does, whatever their order.
@@ -613,6 +614,10 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertIn("could not read", out)
                 self.assertIn("== a.go (exit 3)", report)
                 self.assertNotIn("WAIVED", report)
+                self.assertIn(
+                    "UNREADABLE a.go: mutator reported a surviving mutant the waiver pass could not read",
+                    report,
+                )
 
     def test_waiver_pass_status_must_agree_with_its_verdict(self):
         # The environment can fail before the script runs (uvx exits 1 with no

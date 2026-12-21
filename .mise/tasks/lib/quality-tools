@@ -889,7 +889,8 @@ quality_has_line() {
 # QUALITY_MUTATE_WAIVER records a stale or malformed waiver. The verdict has to
 # account for every SURVIVED line of the log: mutator runs from the head of
 # its default branch, and a site line the verdict cannot read must fail the
-# file, not pass it as waived. A waiver pass that did not return a verdict
+# file, not pass it as waived, with an UNREADABLE line in <report> that says
+# so. A waiver pass that did not return a verdict
 # fails the atom the same way: it could not parse the source (exit 2 or more),
 # or its status and its output disagree -- 1 with no SURVIVED, STALE or
 # MALFORMED line, as when uvx fails before the script runs, or 0 with one. A run that judged no mutant (a failing
@@ -903,7 +904,7 @@ QUALITY_MUTATE_WORST=0
 QUALITY_MUTATE_WAIVER=0
 quality_mutate_file() {
   local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0 verdict=""
-  local logged judged waive=0 failing=0
+  local logged judged waive=0 failing=0 unreadable=""
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
   one=$(mktemp)
@@ -919,20 +920,22 @@ quality_mutate_file() {
       failing=1
     fi
     if [ "$waive" -gt 1 ] || [ "$waive" -ne "$failing" ]; then
-      echo "quality: $file: the waiver pass failed (exit $waive); no waiver applied" >&2
-      verdict=$(grep '^SURVIVED' "$one" || true)
-      # The report is all the job summary shows: it says why the file failed.
-      verdict="${verdict:+$verdict
-}UNREADABLE $file: the waiver pass failed (exit $waive); no waiver applied"
+      unreadable="the waiver pass failed (exit $waive)"
       QUALITY_MUTATE_WAIVER=1
     elif [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
-      echo "quality: $file: mutator reported a surviving mutant the waiver pass could not read; no waiver applied" >&2
-      verdict=$(grep '^SURVIVED' "$one" || true)
+      unreadable="mutator reported a surviving mutant the waiver pass could not read"
       code=3
     elif quality_has_line "$verdict" SURVIVED; then
       code=3
     else
       code=0
+    fi
+    if [ -n "$unreadable" ]; then
+      echo "quality: $file: $unreadable; no waiver applied" >&2
+      verdict=$(grep '^SURVIVED' "$one" || true)
+      # The report is all the job summary shows: it says why the file failed.
+      verdict="${verdict:+$verdict
+}UNREADABLE $file: $unreadable; no waiver applied"
     fi
     if quality_has_line "$verdict" STALE || quality_has_line "$verdict" MALFORMED; then
       QUALITY_MUTATE_WAIVER=1
