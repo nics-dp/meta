@@ -184,8 +184,10 @@ before changing any of these; the mechanism is in the code, the history in
   `test/<ancestor>` in its place, because a repository may keep a package
   tree's tests at its top only. Whether a directory holds a test is go list's
   answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file, and an
-  ancestor mutator's worker cannot build (a `//go:embed`, or a dependency
-  under a directory the worker does not link) is left out. Do not
+  ancestor or ancestor-mirror directory mutator's worker cannot build (it
+  embeds, or depends on a package that embeds, on the path from the module
+  root to the mutated package, or it depends on a package under a directory
+  the worker does not link) is left out. Do not
   narrow this to the package alone: every mutant only those tests kill would
   be reported as survived.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
