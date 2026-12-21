@@ -879,6 +879,114 @@ quality_has_line() {
   return 1
 }
 
+# quality_memory_cap_setup <atom>: cap the memory of every test run mutator
+# starts, so a mutant whose tests allocate without bound is OOM-killed (and
+# counted killed) instead of exhausting the runner, which takes the whole job
+# down with it. Each run gets a cgroup v2 child of its own under a parent
+# created here (lib/memory-cap, which quality_memory_cap_wrap puts in front of
+# the test command), so the cap holds per run: mutator runs one mutant per
+# core at once, plus the baseline before them. Lowering mutator's worker
+# count bounds nothing: one runaway run fills the machine alone.
+#
+# QUALITY_MUTATE_MEMORY_MAX is the cap per run, in cgroup syntax (bytes or a
+# K, M or G suffix), or `off`. The default 3G keeps the runs of a 2-core,
+# 7 GB GitHub-hosted runner (the standard private-repository size) at 6 GB
+# together, below the machine's memory, with the rest for the runner and
+# mutator; larger hosted runners carry more memory per core. A package whose
+# normal tests need more than the cap fails its baseline (mutator exit 2) and
+# fails the atom, rather than having its mutants judged killed.
+#
+# The cap needs cgroup v2 with the memory controller at
+# QUALITY_MUTATE_CGROUP_ROOT (default /sys/fs/cgroup) and root for the cgroup
+# writes: running as root, or passwordless sudo as on GitHub-hosted runners.
+# Without them (macOS, cgroup v1, no sudo) the runs go uncapped, as they would
+# with `off`, after one notice; a missing cap never fails the atom. The test
+# command itself never runs as root and keeps its environment.
+QUALITY_MEMORY_CAP=""
+QUALITY_MEMORY_CAP_PARENT=""
+QUALITY_MEMORY_CAP_NOTICE=""
+quality_memory_cap_setup() {
+  local atom=$1 max=${QUALITY_MUTATE_MEMORY_MAX:-3G}
+  local root=${QUALITY_MUTATE_CGROUP_ROOT:-/sys/fs/cgroup} lib parent why as_root=()
+  if [ "$max" = off ]; then
+    echo "$atom: QUALITY_MUTATE_MEMORY_MAX=off; test runs have no memory cap"
+    return 0
+  fi
+  if ! [[ "$max" =~ ^[1-9][0-9]*[KMG]?$ ]]; then
+    echo "$atom: QUALITY_MUTATE_MEMORY_MAX=$max is neither a size such as 4G nor off" >&2
+    return 2
+  fi
+  if ! grep -qw memory "$root/cgroup.subtree_control" 2> /dev/null; then
+    echo "$atom: notice: no cgroup v2 memory controller at $root; test runs have no memory cap"
+    return 0
+  fi
+  [ "$EUID" -eq 0 ] || as_root=(sudo -n)
+  lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+  parent=$root/quality-mutate-$$
+  QUALITY_MEMORY_CAP_NOTICE=$(mktemp)
+  # shellcheck disable=SC2016 # expanded by the root shell, from its arguments
+  if ${as_root[@]+"${as_root[@]}"} sh -c \
+       'mkdir "$1" && echo +memory > "$1/cgroup.subtree_control"' sh "$parent" \
+       2> "$QUALITY_MEMORY_CAP_NOTICE"; then
+    QUALITY_MEMORY_CAP_PARENT=$parent
+    # One capped run proves the per-run cgroup writes work before mutator
+    # depends on them.
+    if bash "$lib/memory-cap" "$parent" "$max" "$QUALITY_MEMORY_CAP_NOTICE" true \
+       && [ ! -s "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+      QUALITY_MEMORY_CAP="bash $(printf '%q' "$lib/memory-cap") $(printf '%q' "$parent")"
+      QUALITY_MEMORY_CAP="$QUALITY_MEMORY_CAP $(printf '%q' "$max") $(printf '%q' "$QUALITY_MEMORY_CAP_NOTICE")"
+      echo "$atom: each test run is capped at $max of memory (cgroup $parent)"
+      return 0
+    fi
+  fi
+  why=$(head -n 1 "$QUALITY_MEMORY_CAP_NOTICE")
+  echo "$atom: notice: cannot create a cgroup under $root${why:+ ($why)}; test runs have no memory cap"
+  : > "$QUALITY_MEMORY_CAP_NOTICE"
+  quality_memory_cap_teardown "$atom"
+}
+
+# quality_memory_cap_wrap <command>: <command> as quality_memory_cap_setup
+# left it to run, behind lib/memory-cap or unchanged when there is no cap.
+quality_memory_cap_wrap() {
+  if [ -n "$QUALITY_MEMORY_CAP" ]; then
+    printf '%s %s\n' "$QUALITY_MEMORY_CAP" "$(printf '%q' "$1")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# quality_memory_cap_teardown <atom>: kill what a test run left in the
+# cgroups, remove them, and report the runs that went uncapped. For the
+# atom's EXIT trap; it never changes the exit status.
+quality_memory_cap_teardown() {
+  local as_root=()
+  [ "$EUID" -eq 0 ] || as_root=(sudo -n)
+  if [ -n "$QUALITY_MEMORY_CAP_PARENT" ]; then
+    # shellcheck disable=SC2016 # expanded by the root shell, from its arguments
+    ${as_root[@]+"${as_root[@]}"} sh -c '
+      n=1
+      [ ! -e "$1/cgroup.kill" ] || { echo 1 > "$1/cgroup.kill"; n=5; }
+      while :; do
+        for d in "$1"/run-*/; do [ ! -d "$d" ] || rmdir "$d"; done
+        rmdir "$1" && exit 0
+        n=$((n - 1))
+        [ "$n" -gt 0 ] || exit 1
+        sleep 1
+      done' sh "$QUALITY_MEMORY_CAP_PARENT" 2> /dev/null \
+      || echo "$1: notice: could not remove cgroup $QUALITY_MEMORY_CAP_PARENT" >&2
+    QUALITY_MEMORY_CAP_PARENT=""
+  fi
+  QUALITY_MEMORY_CAP=""
+  if [ -n "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+    if [ -s "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+      echo "$1: notice: some test runs had no memory cap:" >&2
+      head -n 5 "$QUALITY_MEMORY_CAP_NOTICE" >&2
+    fi
+    rm -f "$QUALITY_MEMORY_CAP_NOTICE"
+    QUALITY_MEMORY_CAP_NOTICE=""
+  fi
+}
+
 # quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
 # mutator on one file against the coverage already written, print its output,
 # pass its site log through quality_mutate_waive and append that verdict and

@@ -19,6 +19,12 @@
 # request, with no files named, there is nothing to mutate: a whole-module run
 # is too slow for CI and is run by hand.
 #
+# Every test run mutator starts (the baseline and each mutant) runs under a
+# memory cap of its own where the host allows one, so a mutant whose tests
+# allocate without bound is killed instead of taking the runner down
+# (QUALITY_MUTATE_MEMORY_MAX; lib/quality-tools quality_memory_cap_setup).
+# go:test's coverage run is not capped.
+#
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
 # split one pull request's files between them. Each shard still writes the
@@ -145,7 +151,8 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 report=$(mktemp)
-trap 'rm -f "$report"; quality_restore; quality_unlock' EXIT
+trap 'rm -f "$report"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
+quality_memory_cap_setup go:mutate || exit 2
 quality_lock
 quality_go_profiles_aside "$mutate_root"
 quality_go_coverage
@@ -164,10 +171,10 @@ for f in "${files[@]}"; do
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
   if [ -n "$mutate_root" ]; then
-    quality_mutate_file "$f" "cd $(printf '%q' "$mutate_prefix") && $test_cmd" "$report" \
-      "$mutate_root" "$mutate_prefix/$f"
+    test_cmd=$(quality_memory_cap_wrap "cd $(printf '%q' "$mutate_prefix") && $test_cmd")
+    quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
   else
-    quality_mutate_file "$f" "$test_cmd" "$report"
+    quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
   fi
 done
 

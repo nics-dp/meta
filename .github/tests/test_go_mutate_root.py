@@ -17,10 +17,13 @@ stops the atom; from the module root they are passed as spelled. A go:embed
 package is skipped without calling mutator. A profile left at the module root
 is set aside while mutator runs and put back afterwards. Under --shard the
 files are cut after they are normalized, so every spelling lands in the same
-shard.
+shard. The cases see no cgroup tree, so the test command is the plain one;
+given a (fake) cgroup v2 tree with the memory controller, the whole command,
+its `cd` included, runs behind lib/memory-cap.
 """
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -92,7 +95,9 @@ class GoMutateRootTest(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("GO_TEST_", "GO_COVERPKG", "GITHUB_", "usage_"))
+            if not k.startswith(
+                ("GO_TEST_", "GO_COVERPKG", "GITHUB_", "usage_", "QUALITY_MUTATE_")
+            )
         }
         env.update(
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -104,6 +109,8 @@ class GoMutateRootTest(unittest.TestCase):
             # Preset revisions skip quality_resolve_heads' network lookup.
             QUALITY_CRAPPER_REV="0" * 40,
             QUALITY_MUTATOR_REV="0" * 40,
+            # No cgroup tree: the call is checked uncapped whatever the host.
+            QUALITY_MUTATE_CGROUP_ROOT=str(self.tmp / "no-cgroup"),
         )
         env.update(extra)
         result = subprocess.run(
@@ -137,6 +144,22 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(args[-1], "internal/calc/calc.go")
         test_cmd = args[args.index("--test-command") + 1]
         self.assertTrue(test_cmd.startswith("go test "), test_cmd)
+
+    def test_memory_cap_wraps_the_test_command(self):
+        project, coverpkg = self.project("backend")
+        cgroot = self.tmp / "cgroup"
+        cgroot.mkdir()
+        (cgroot / "cgroup.subtree_control").write_text("memory\n")
+        (self.bin / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+        (self.bin / "sudo").chmod(0o755)
+        _, args = self.run_atom(project, coverpkg, QUALITY_MUTATE_CGROUP_ROOT=str(cgroot),
+                                QUALITY_MUTATE_MEMORY_MAX="2G")
+        wrapped = shlex.split(args[args.index("--test-command") + 1])
+        self.assertEqual(wrapped[:2], ["bash", str(ROOT / ".mise/tasks/lib/memory-cap")])
+        self.assertTrue(wrapped[2].startswith(f"{cgroot}/quality-mutate-"), wrapped)
+        self.assertEqual(wrapped[3], "2G")
+        self.assertEqual(len(wrapped), 6, wrapped)
+        self.assertTrue(wrapped[5].startswith("cd backend && go test "), wrapped[5])
 
     def test_project_dir_too_deep_for_mutator_stops_the_atom(self):
         project, coverpkg = self.project("services/api/backend")
