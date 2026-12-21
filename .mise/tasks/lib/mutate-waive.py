@@ -9,43 +9,52 @@ mutants there and says why no test can tell them from the original:
 
     rels := make([]string, 0, 1+len(xs)) //mutate:equivalent "1 -> 0" "+ -> -" capacity only
 
-The comments come from the file's tree-sitter grammar, the one crapper and
-mutator parse it with, so text that only looks like a comment (inside a string,
-a template literal, JSX text) is never a waiver, and a comment after anything
-the language allows before it still is. The marker follows a comment opener
-(`//`, or `#` in Python), at the start of the comment or after another
-directive in it (`//nolint:x //mutate:equivalent ...`). Each quoted string is
-a mutation as the site log spells it (`<original> -> <mutant>`, or `delete
-<original>`), and the rest of the comment is the reason. A mutation that itself
-holds a double quote cannot be named; mutator's operator, boolean and 0/1
-mutations hold none.
+The comments come from the file's tree-sitter grammar, so text that only looks
+like a comment (inside a string, a template literal, JSX text) is never a
+waiver, and a comment after anything the language allows before it still is.
+The marker follows a comment opener (`//`, or `#` in Python), at the start of
+the comment or after another directive in it (`//nolint:x //mutate:equivalent
+...`). Each quoted string is a mutation as the site log spells it (`<original>
+-> <mutant>`, or `delete <original>`), and the rest of the comment is the
+reason. A mutation that itself holds a double quote cannot be named; mutator's
+operator, boolean and 0/1 mutations hold none.
+
+Each quoted string waives one site. A line can hold several sites with the
+same mutation (`a + b + c` has two `+ -> -`): naming the mutation once waives
+one of them and leaves the other SURVIVED, naming it twice waives both. A site
+added to the line later is therefore never waived by a marker written before
+it.
 
 Printed, one line each:
 
     SURVIVED   a survivor no waiver covers, as mutator printed it
     WAIVED     a survivor a waiver covers, with the reason
-    STALE      a named mutation that no site on the line has, or that a site
-               there has with a status other than SURVIVED or KILLED (not
-               covered), so nothing shows it still survives
-    NOTICE     a named mutation whose site was killed. It does not fail:
-               mutator counts a timed-out test run as a kill, so a mutant no
-               test can kill is still reported killed now and then
-
-Two sites on one line can share a mutation. STALE then wins over NOTICE,
-whatever order the log lists them in.
-    MALFORMED  a marker that names no mutation or gives no reason; it waives
-               nothing
+    STALE      a named mutation with no survivor left to waive: no site on the
+               line has it, or the sites that have it are not covered, so
+               nothing shows it still survives
+    NOTICE     a named mutation with no survivor left to waive whose remaining
+               sites were killed. It does not fail: mutator counts a timed-out
+               test run as a kill, so a mutant no test can kill is still
+               reported killed now and then
+    MALFORMED  a marker that names no mutation, names an empty one, or gives
+               no reason; it waives nothing
     Waivers:   the counts, when the file has a marker
 
+When a mutation's unwaived sites are some killed and some not covered, it is
+STALE, whatever order the log lists them in.
+
 Sites are matched by line number alone: the log names the file from mutator's
-root, <source> from the working directory, and one call covers one file. Exits
-0 when nothing is SURVIVED, STALE or MALFORMED, 1 when something is, and 2
-when the file cannot be parsed, which the caller must not read as a verdict.
+root, <source> from the working directory, and one call covers one file. The
+log is split at newlines only, as the caller's own count of its SURVIVED lines
+is. Exits 0 when nothing is SURVIVED, STALE or MALFORMED, 1 when something is,
+and 2 when the file cannot be parsed, which the caller must not read as a
+verdict.
 """
 from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -63,7 +72,9 @@ GRAMMARS = {
     ".cjs": "javascript",
 }
 MARKER = "mutate:equivalent"
-SITE = re.compile(r"^([A-Z]+) +(\S+):(\d+)(?: (.*))?$")
+# <STATUS> <file>:<line> <description>. The file may hold spaces; the
+# description holds no ":<digits>" for the lazy match to stop at early.
+SITE = re.compile(r"^([A-Z]+) +(.+?):(\d+)(?: (.*))?$")
 QUOTED = re.compile(r'\s*"([^"]*)"')
 
 
@@ -112,6 +123,8 @@ def parse_markers(comments: list[tuple[int, str]]):
         reason = rest.strip()
         if not mutations:
             malformed.append((line, "names no mutation"))
+        elif "" in mutations:
+            malformed.append((line, "names an empty mutation"))
         elif not reason:
             malformed.append((line, "gives no reason"))
         else:
@@ -122,25 +135,23 @@ def parse_markers(comments: list[tuple[int, str]]):
 def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[list[str], bool]:
     """The verdict lines for one file and whether the gate passes."""
     waivers, malformed = parse_markers(comments)
-    # (line, mutation) pairs: the ones a waiver names, the named ones that
-    # waived a survivor, and the statuses of the named ones that did not
-    # survive.
-    named = {(line, m) for line, waiver in waivers.items() for m in waiver.mutations}
-    waived_pairs: set[tuple[int, str]] = set()
-    not_survived: dict[tuple[int, str], set[str]] = {}
+    # How many sites each (line, mutation) pair may still waive, and the
+    # statuses of the sites with a named pair that did not survive.
+    unused = Counter((line, m) for line, waiver in waivers.items() for m in waiver.mutations)
+    not_survived: dict[tuple[int, str], Counter[str]] = {}
     out: list[str] = []
     survived = waived = 0
-    for raw in log.splitlines():
+    for raw in log.split("\n"):
         site = SITE.match(raw)
         if site is None:
             continue
         status, where, line, description = site.group(1), site.group(2), int(site.group(3)), site.group(4) or ""
         pair = (line, description)
         if status != "SURVIVED":
-            if pair in named:
-                not_survived.setdefault(pair, set()).add(status)
-        elif pair in named:
-            waived_pairs.add(pair)
+            if pair in unused:
+                not_survived.setdefault(pair, Counter())[status] += 1
+        elif unused.get(pair, 0) > 0:
+            unused[pair] -= 1
             waived += 1
             out.append(f"WAIVED    {where}:{line} {description}  # {waivers[line].reason}")
         else:
@@ -148,19 +159,24 @@ def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[lis
             out.append(raw)
     stale = 0
     for line in sorted(waivers):
-        for mutation in waivers[line].mutations:
+        for mutation in dict.fromkeys(waivers[line].mutations):
             pair = (line, mutation)
-            unproven = sorted(not_survived.get(pair, set()) - {"KILLED"})
+            left = unused[pair]
+            if left == 0:
+                continue
+            statuses = not_survived.get(pair, Counter())
+            killed = statuses["KILLED"]
+            unproven = sorted(status for status in statuses if status != "KILLED")
             if unproven:
                 stale += 1
                 out.append(f'STALE     {source}:{line} "{mutation}": the site with this mutation is {unproven[0]}')
-            elif pair in not_survived:
+            elif left > killed:
+                stale += 1
+                out.append(f'STALE     {source}:{line} "{mutation}": no site on this line is left for it to waive')
+            else:
                 out.append(
                     f'NOTICE    {source}:{line} "{mutation}" is waived, and a site with this mutation was killed'
                 )
-            elif pair not in waived_pairs:
-                stale += 1
-                out.append(f'STALE     {source}:{line} "{mutation}": no site on this line has this mutation')
     for line, why in malformed:
         out.append(f"MALFORMED {source}:{line} {why}")
     if waivers or malformed:
@@ -178,7 +194,9 @@ def main(argv: list[str]) -> int:
     except Exception as error:  # noqa: BLE001 - any parse failure is exit 2, never a verdict
         print(f"mutate-waive: cannot read the comments of {source}: {error}", file=sys.stderr)
         return 2
-    lines, passed = verdict(str(source), comments, log.read_text(encoding="utf-8", errors="replace"))
+    # newline="" keeps a lone \r inside its line, where split("\n") leaves it.
+    with log.open(encoding="utf-8", errors="replace", newline="") as handle:
+        lines, passed = verdict(str(source), comments, handle.read())
     if lines:
         print("\n".join(lines))
     return 0 if passed else 1

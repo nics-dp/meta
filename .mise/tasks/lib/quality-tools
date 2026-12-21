@@ -413,20 +413,76 @@ quality_node_coverage() {
 # mutator reads as a survived mutant); a worker still runs a test through an
 # explicit directory argument, because that one path is followed rather than
 # walked. A go list failure returns 1 rather than leaving the pattern for the
-# caller to pass through unexpanded.
+# caller to pass through unexpanded. go list runs from the physical directory
+# (cd -P): it reports .Dir under $PWD, and a working directory reached through
+# a symlink would leave no prefix to strip, naming every package "./.".
 quality_go_expand_tests() {
   local dir=$1 mod=$2 pattern=$3 base out line rel
-  base=$(cd "$dir" && pwd -P) || return 1
+  base=$(cd -P "$dir" && pwd -P) || return 1
   local cmd=(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' "-mod=$mod")
   [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
   cmd+=("$pattern")
-  out=$(cd "$dir" && GOWORK=off "${cmd[@]}") || return 1
+  out=$(cd -P "$dir" && GOWORK=off "${cmd[@]}") || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     rel=${line#"$base"/}
     [ "$rel" = "$line" ] && rel=.
     printf './%s\n' "$rel"
   done <<< "$out"
+}
+
+# quality_go_worker_builds <root> <rel> <mod> <ancestor>: sets
+# QUALITY_GO_WORKER_BUILDS to 1 when mutator's worker for a file of the package
+# <rel> can build the tests of <ancestor> (a directory above <rel>, "" for
+# <root> itself), else to 0. A worker keeps every directory from <root> down to
+# <rel> as a real directory and fills it with symlinks to the entries of the
+# real one, which breaks an ancestor's build in two ways:
+#
+#   - //go:embed refuses a symlinked file ("cannot embed irregular file"), so
+#     an ancestor with an embed directive does not build (go:mutate skips a
+#     mutated file's own package for the same reason);
+#   - entries with the names below are not linked at all, so an ancestor that
+#     depends on a package under one of them does not build. The names are
+#     mutator's SKIP_LINK; mutator runs from the head of its default branch, so
+#     a name it adds later is not known here until this list follows.
+#
+# Returns 1 when go list fails.
+QUALITY_GO_WORKER_BUILDS=1
+quality_go_worker_builds() {
+  local root=$1 rel=$2 mod=$3 anc=$4 base level name deps unlinked=() u
+  QUALITY_GO_WORKER_BUILDS=1
+  if grep -qs -e '^//go:embed' -- "$root/${anc:-.}"/*.go; then
+    QUALITY_GO_WORKER_BUILDS=0
+    return 0
+  fi
+  base=$(cd -P "$root" && pwd -P) || return 1
+  level=""
+  while :; do
+    for name in .git .hg .svn .idea .venv venv target dist build out coverage \
+                .metrics __pycache__ .pytest_cache .mypy_cache .clj-kondo .gradle \
+                .build .swiftpm DerivedData; do
+      [ -d "$base/${level:+$level/}$name" ] && unlinked+=("$base/${level:+$level/}$name")
+    done
+    [ "$level" = "$rel" ] && break
+    # The next directory of <rel> below <level>.
+    name=${rel#"${level:+$level/}"}
+    level=${level:+$level/}${name%%/*}
+  done
+  [ "${#unlinked[@]}" -gt 0 ] || return 0
+  local cmd=(go list -deps -test -f '{{.Dir}}' "-mod=$mod")
+  [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
+  cmd+=("./$anc")
+  deps=$(cd -P "$root" && GOWORK=off "${cmd[@]}") || {
+    echo "quality: go list -deps ./$anc failed in $root" >&2
+    return 1
+  }
+  deps=$'\n'$deps$'\n'
+  for u in "${unlinked[@]}"; do
+    case $deps in
+      *$'\n'"$u"$'\n'*|*$'\n'"$u"/*) QUALITY_GO_WORKER_BUILDS=0 ;;
+    esac
+  done
+  return 0
 }
 
 # quality_go_package_tests <root> <rel> <mod>: the test directories that judge
@@ -450,11 +506,14 @@ quality_go_expand_tests() {
 # the active build tags all exclude is not a package go test can run, and
 # naming it would fail the baseline.
 #
+# An ancestor is taken only when mutator's worker can build it
+# (quality_go_worker_builds); one it cannot build would fail the baseline of a
+# file that passes without it.
+#
 # A package with no test of its own gets no ancestor: with no mirror either it
-# prints nothing, and the caller falls back to the whole suite, which holds
-# those ancestors already. test/ itself is never taken as an ancestor mirror.
-# Every line is an explicit directory, so the worker never gets a ...-pattern.
-# Returns 1 when go list fails.
+# prints nothing, and the caller falls back to GO_TEST_PATHS. test/ itself is
+# never taken as an ancestor mirror. Every line is an explicit directory, so
+# the worker never gets a ...-pattern. Returns 1 when go list fails.
 quality_go_package_tests() {
   local root=$1 rel=$2 mod=$3 own=0 up mirror="" tested t
   [ "$rel" = . ] && rel=""
@@ -475,7 +534,9 @@ quality_go_package_tests() {
     while [ "$up" != "${up%/*}" ]; do
       up=${up%/*}
       case $tested in
-        *$'\n'"./$up"$'\n'*) printf './%s\n' "$up" ;;
+        *$'\n'"./$up"$'\n'*)
+          quality_go_worker_builds "$root" "$rel" "$mod" "$up" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] && printf './%s\n' "$up" ;;
       esac
       [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="test/$up"
     done
@@ -483,7 +544,9 @@ quality_go_package_tests() {
     # the last ancestor. It has no test/ mirror to take: that would be test/.
     if [ -n "$rel" ]; then
       case $tested in
-        *$'\n'./.$'\n'*) printf './\n' ;;
+        *$'\n'./.$'\n'*)
+          quality_go_worker_builds "$root" "$rel" "$mod" "" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] && printf './\n' ;;
       esac
     fi
   fi
@@ -755,7 +818,9 @@ quality_crap_score() {
 # for mutator's site log of one file, given the `mutate:equivalent` waivers
 # written in <source> (the script's docstring has the marker and the verdict
 # lines). The script reads the file's comments from its tree-sitter grammar,
-# so it runs in the environment crapper and mutator parse with. A source with
+# so it runs through uvx with the Python and the tree-sitter package crapper
+# and mutator are given (QUALITY_PYTHON, QUALITY_TREE_SITTER), in an
+# environment of its own. A source with
 # no marker text has no waiver and every SURVIVED line stands, so it is
 # answered here without starting that environment. Returns the script's
 # status: 0 or 1 with a verdict, 2 when the file could not be parsed.
@@ -823,6 +888,9 @@ quality_mutate_file() {
     if [ "$waive" -gt 1 ] || [ "$waive" -ne "$failing" ]; then
       echo "quality: $file: the waiver pass failed (exit $waive); no waiver applied" >&2
       verdict=$(grep '^SURVIVED' "$one" || true)
+      # The report is all the job summary shows: it says why the file failed.
+      verdict="${verdict:+$verdict
+}UNREADABLE $file: the waiver pass failed (exit $waive); no waiver applied"
       QUALITY_MUTATE_WAIVER=1
     elif [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
       echo "quality: $file: mutator reported a surviving mutant the waiver pass could not read; no waiver applied" >&2
@@ -838,6 +906,12 @@ quality_mutate_file() {
     fi
     # The SURVIVED lines are already in mutator's output above.
     printf '%s\n' "$verdict" | grep -vE '^(SURVIVED|$)' || true
+    # A NOTICE does not fail, and a log line is easy to miss: a waiver on a
+    # mutant the tests kill today waives it the day they stop killing it.
+    # Under GitHub Actions each one is also a warning on the run.
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      printf '%s\n' "$verdict" | sed -n 's/^NOTICE  *\(.*\)$/::warning title=mutate:equivalent waiver on a killed mutant::\1/p'
+    fi
   fi
   {
     echo "== $file (exit $code)"
@@ -855,7 +929,7 @@ quality_mutate_file() {
 quality_mutate_exit() {
   local failed=0
   if [ "$QUALITY_MUTATE_WAIVER" -ne 0 ]; then
-    echo "$1: stale, malformed or unreadable mutate:equivalent waiver (see STALE and MALFORMED lines)" >&2
+    echo "$1: stale, malformed or unreadable mutate:equivalent waiver (see STALE, MALFORMED and UNREADABLE lines)" >&2
     failed=1
   fi
   case "$QUALITY_MUTATE_WORST" in

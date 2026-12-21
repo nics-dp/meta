@@ -183,7 +183,9 @@ before changing any of these; the mechanism is in the code, the history in
   package's tests, mirror or not, and, when it has no mirror, the nearest
   `test/<ancestor>` in its place, because a repository may keep a package
   tree's tests at its top only. Whether a directory holds a test is go list's
-  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file. Do not
+  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file, and an
+  ancestor mutator's worker cannot build (a `//go:embed`, or a dependency
+  under a directory the worker does not link) is left out. Do not
   narrow this to the package alone: every mutant only those tests kill would
   be reported as survived.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
@@ -200,10 +202,13 @@ before changing any of these; the mechanism is in the code, the history in
   waiver no surviving or killed site matches, or one with no mutation or no
   reason, fails the atom, so the waivers cannot outlive the code they excuse.
   A waived mutant reported killed is only a notice, because mutator counts a
-  timed-out test run as a kill. `lib/mutate-waive.py` takes the comments from
-  the file's tree-sitter grammar, in the environment crapper and mutator
-  parse with; do not go back to matching the source text line by line, which
-  reads marker text inside a string or a template literal as a waiver.
+  timed-out test run as a kill. Each quoted mutation waives one site: a line
+  with two sites of the same mutation needs it named twice, so a site added
+  later is not covered by an older marker. `lib/mutate-waive.py` takes the
+  comments from the file's tree-sitter grammar, through uvx with the Python
+  and tree-sitter package pins crapper and mutator get; do not match the
+  source text line by line: that reads marker text inside a string or a
+  template literal as a waiver.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
   `python3 .github/tests/test_quality_shard.py`,
   `python3 .github/tests/test_mutate_waivers.py`,
