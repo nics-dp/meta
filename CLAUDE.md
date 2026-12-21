@@ -30,8 +30,9 @@ and the polyrepo map before judging blast radius).
   `lib/` holds sourced helpers, not tasks (`ci-isolate`,
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
-  `imp:check` runs, and `mutate-waive.py`, the waiver pass of the mutation
-  atoms.
+  `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
+  atoms, and `memory-cap`, the per-run memory cap `go:mutate` puts in front
+  of each test command mutator runs.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -215,6 +216,17 @@ before changing any of these; the mechanism is in the code, the history in
   `python3 .github/tests/test_quality_shard.py`,
   `python3 .github/tests/test_mutate_waivers.py`,
   `python3 .github/tests/test_go_test_selection.py`.
+- `go:mutate` runs every test run mutator starts (the baseline and each
+  mutant) in a cgroup v2 child of its own capped at `QUALITY_MUTATE_MEMORY_MAX`
+  (`lib/memory-cap`): a mutant whose tests allocate without bound is
+  OOM-killed and counted killed instead of taking the runner down, which a
+  lower `--max-workers` does not prevent. The cap is per run, not per job;
+  only the cgroup writes use root (`sudo -n`), so the test command keeps its
+  user, directory and environment. Where the host cannot cap (macOS, cgroup
+  v1, no passwordless sudo) the runs go uncapped after one notice, never
+  failing the atom. → `quality_memory_cap_setup` in
+  `.mise/tasks/lib/quality-tools`; regression suite
+  `python3 .github/tests/test_mutate_memory_cap.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
