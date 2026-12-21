@@ -431,33 +431,38 @@ quality_go_expand_tests() {
   done <<< "$out"
 }
 
-# quality_go_worker_builds <root> <rel> <mod> <ancestor>: sets
+# quality_go_worker_builds <root> <rel> <mod> <dir>: sets
 # QUALITY_GO_WORKER_BUILDS to 1 when mutator's worker for a file of the package
-# <rel> can build the tests of <ancestor> (a directory above <rel>, "" for
-# <root> itself), else to 0. A worker keeps every directory from <root> down to
-# <rel> as a real directory and fills it with symlinks to the entries of the
-# real one, which breaks an ancestor's build in two ways:
+# <rel> can build the tests of <dir> (a directory from <root>, "" for <root>
+# itself), else to 0. A worker keeps every directory from <root> down to <rel>
+# as a real directory and fills it with symlinks to the entries of the real
+# one, which breaks a build in two ways:
 #
-#   - //go:embed refuses a symlinked file ("cannot embed irregular file"), so
-#     an ancestor with an embed directive does not build (go:mutate skips a
-#     mutated file's own package for the same reason);
-#   - entries with the names below are not linked at all, so an ancestor that
-#     depends on a package under one of them does not build. The names are
-#     mutator's SKIP_LINK; mutator runs from the head of its default branch, so
-#     a name it adds later is not known here until this list follows.
+#   - //go:embed refuses a symlinked file ("cannot embed irregular file"), so a
+#     package in one of those directories that embeds does not build, and
+#     neither does anything that depends on it. A package elsewhere is reached
+#     through a symlinked directory, where its files are regular, and embeds
+#     without trouble. (go:mutate skips a mutated file whose own package
+#     embeds, for the same reason.)
+#   - entries with the names below are not linked at all, so a package under
+#     one of them is missing. The names are mutator's SKIP_LINK; mutator runs
+#     from the head of its default branch, so a name it adds later is not known
+#     here until this list follows.
 #
+# Both are read from go list's dependency graph of <dir>'s tests under
+# GO_TEST_TAGS, not from the source text: an embed directive in a file the
+# active tags exclude is not part of the build. A dependency's own test files
+# are not built, so only the test embeds of <dir> itself count.
 # Returns 1 when go list fails.
 QUALITY_GO_WORKER_BUILDS=1
 quality_go_worker_builds() {
-  local root=$1 rel=$2 mod=$3 anc=$4 base level name deps unlinked=() u
+  local root=$1 rel=$2 mod=$3 dir=$4 base level name rows row at rest
+  local real=() unlinked=() d
   QUALITY_GO_WORKER_BUILDS=1
-  if grep -qs -e '^//go:embed' -- "$root/${anc:-.}"/*.go; then
-    QUALITY_GO_WORKER_BUILDS=0
-    return 0
-  fi
   base=$(cd -P "$root" && pwd -P) || return 1
   level=""
   while :; do
+    real+=("$base${level:+/$level}")
     for name in .git .hg .svn .idea .venv venv target dist build out coverage \
                 .metrics __pycache__ .pytest_cache .mypy_cache .clj-kondo .gradle \
                 .build .swiftpm DerivedData; do
@@ -468,20 +473,38 @@ quality_go_worker_builds() {
     name=${rel#"${level:+$level/}"}
     level=${level:+$level/}${name%%/*}
   done
-  [ "${#unlinked[@]}" -gt 0 ] || return 0
-  local cmd=(go list -deps -test -f '{{.Dir}}' "-mod=$mod")
+  # One row per package of the graph: its directory, then whether it embeds
+  # and whether its test files do.
+  local cmd=(go list -deps -test
+    -f '{{.Dir}}{{"\t"}}{{len .EmbedPatterns}}{{"\t"}}{{len .TestEmbedPatterns}}{{len .XTestEmbedPatterns}}'
+    "-mod=$mod")
   [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
-  cmd+=("./$anc")
-  deps=$(cd -P "$root" && GOWORK=off "${cmd[@]}") || {
-    echo "quality: go list -deps ./$anc failed in $root" >&2
+  cmd+=("./$dir")
+  rows=$(cd -P "$root" && GOWORK=off "${cmd[@]}") || {
+    echo "quality: go list -deps ./$dir failed in $root" >&2
     return 1
   }
-  deps=$'\n'$deps$'\n'
-  for u in "${unlinked[@]}"; do
-    case $deps in
-      *$'\n'"$u"$'\n'*|*$'\n'"$u"/*) QUALITY_GO_WORKER_BUILDS=0 ;;
-    esac
-  done
+  while IFS= read -r row; do
+    at=${row%%$'\t'*}
+    rest=${row#*$'\t'}
+    for d in ${unlinked[@]+"${unlinked[@]}"}; do
+      case "$at" in
+        "$d"|"$d"/*) QUALITY_GO_WORKER_BUILDS=0; return 0 ;;
+      esac
+    done
+    for d in "${real[@]}"; do
+      [ "$at" = "$d" ] || continue
+      # <embeds> TAB <test embeds>: "0" for none in either.
+      if [ "${rest%%$'\t'*}" != 0 ]; then
+        QUALITY_GO_WORKER_BUILDS=0
+        return 0
+      fi
+      if [ "$at" = "$base${dir:+/$dir}" ] && [ "${rest#*$'\t'}" != 00 ]; then
+        QUALITY_GO_WORKER_BUILDS=0
+        return 0
+      fi
+    done
+  done <<< "$rows"
   return 0
 }
 
@@ -506,16 +529,16 @@ quality_go_worker_builds() {
 # the active build tags all exclude is not a package go test can run, and
 # naming it would fail the baseline.
 #
-# An ancestor is taken only when mutator's worker can build it
-# (quality_go_worker_builds); one it cannot build would fail the baseline of a
-# file that passes without it.
+# An ancestor, and each directory of an ancestor mirror, is taken only when
+# mutator's worker can build it (quality_go_worker_builds); one it cannot build
+# would fail the baseline of a file that passes without it.
 #
 # A package with no test of its own gets no ancestor: with no mirror either it
 # prints nothing, and the caller falls back to GO_TEST_PATHS. test/ itself is
 # never taken as an ancestor mirror. Every line is an explicit directory, so
 # the worker never gets a ...-pattern. Returns 1 when go list fails.
 quality_go_package_tests() {
-  local root=$1 rel=$2 mod=$3 own=0 up mirror="" tested t
+  local root=$1 rel=$2 mod=$3 own=0 up mirror="" exact=0 tested t
   [ "$rel" = . ] && rel=""
   tested=$(quality_go_expand_tests "$root" "$mod" "./...") || {
     echo "quality: go list ./... failed in $root" >&2
@@ -528,7 +551,10 @@ quality_go_package_tests() {
       own=1
       printf './%s\n' "$rel" ;;
   esac
-  [ -d "$root/test/$rel" ] && mirror="test${rel:+/$rel}"
+  if [ -d "$root/test/$rel" ]; then
+    mirror="test${rel:+/$rel}"
+    exact=1
+  fi
   if [ "$own" -eq 1 ]; then
     up=$rel
     while [ "$up" != "${up%/*}" ]; do
@@ -553,7 +579,14 @@ quality_go_package_tests() {
   [ -n "$mirror" ] || return 0
   while IFS= read -r t; do
     case "$t" in
-      "./$mirror"|"./$mirror"/*) printf '%s\n' "$t" ;;
+      "./$mirror"|"./$mirror"/*)
+        # A directory of an ancestor mirror is taken like an ancestor: only
+        # when the worker builds it. The package's own mirror is taken as is.
+        if [ "$exact" -eq 0 ]; then
+          quality_go_worker_builds "$root" "$rel" "$mod" "${t#./}" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] || continue
+        fi
+        printf '%s\n' "$t" ;;
     esac
   done <<< "$tested"
 }
