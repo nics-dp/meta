@@ -72,8 +72,10 @@ GRAMMARS = {
     ".cjs": "javascript",
 }
 MARKER = "mutate:equivalent"
-# <STATUS> <file>:<line> <description>. The file may hold spaces; the
-# description holds no ":<digits>" for the lazy match to stop at early.
+# <STATUS> <file>:<line> <description>. The file may hold spaces. The lazy
+# match ends the file at its first ":<digits>" before a space or the line's
+# end, so a ":<digits>" in the description does not move it; a file name that
+# itself holds ":<digits> " is read at the wrong line.
 SITE = re.compile(r"^([A-Z]+) +(.+?):(\d+)(?: (.*))?$")
 QUOTED = re.compile(r'\s*"([^"]*)"')
 

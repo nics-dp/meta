@@ -239,6 +239,15 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(passed, lines)
         self.assertEqual(lines[0], "WAIVED    my dir/a b.go:2 + -> -  # reason")
 
+    def test_description_holding_colon_digits(self):
+        # The site's own file:line comes first; the description's ":12" does
+        # not end the file name there.
+        lines, passed = self.verdict(
+            [(2, '//mutate:equivalent "x:12 -> y" reason')], "SURVIVED  a.go:2 x:12 -> y\n"
+        )
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines[0], "WAIVED    a.go:2 x:12 -> y  # reason")
+
     def test_log_is_split_at_newlines_only(self):
         # A file name holding U+2028 must not turn one log line into several:
         # the caller counts SURVIVED lines with grep, which splits at \n only.
