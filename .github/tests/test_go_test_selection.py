@@ -14,9 +14,12 @@ place, never test/ itself: a repository may keep the black-box tests of a packag
 its top only, and the package's white-box tests alone would report every
 mutant those tests kill as survived. A package with no test of its own gets no
 ancestor and falls back to the whole suite unless it has a mirror. Whether a
-directory holds a test is decided under GO_TEST_TAGS: a directory whose test
-files the active build tags exclude is not selected, as a package, an ancestor
-or a mirror. A mirror
+directory holds a test is decided under GO_TEST_TAGS, for white-box and
+black-box test files alike: a directory whose test files the active build tags
+exclude is not selected, as a package, an ancestor or a mirror. An ancestor
+mutator's worker cannot build is left out: one with a //go:embed directive, or
+one that depends on a package under a directory the worker does not link. The
+selection is the same from a working directory reached through a symlink. A mirror
 reaches the command as explicit directories, one per package that holds a
 test, never as a ...-pattern. A file in a nested module gets the same
 selection inside that module, run from its directory.
@@ -63,16 +66,19 @@ class GoTestSelectionTest(unittest.TestCase):
         (d / f"{pkg}.go").write_text(f"package {pkg}\n\n// V is a value.\nvar V = 1\n")
         return f"{rel}/{pkg}.go"
 
-    def add_tests(self, rel, base=None, tag=None):
+    def add_tests(self, rel, base=None, tag=None, white_box=False):
+        """A test file in <rel>: black-box (package x_test) unless white_box,
+        which needs the package's own source beside it."""
         d = (base or self.repo) / rel
         d.mkdir(parents=True, exist_ok=True)
         pkg = d.name
         constraint = f"//go:build {tag}\n\n" if tag else ""
+        package = pkg if white_box else f"{pkg}_test"
         (d / f"{pkg}_test.go").write_text(
-            f'{constraint}package {pkg}_test\n\nimport "testing"\n\nfunc TestV(t *testing.T) {{}}\n'
+            f'{constraint}package {package}\n\nimport "testing"\n\nfunc TestV(t *testing.T) {{}}\n'
         )
 
-    def targets(self, file, expect=0, tags=""):
+    def targets(self, file, expect=0, tags="", cwd=None):
         """The go test command's test directories for <file>, and what came
         before go test."""
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
@@ -86,12 +92,14 @@ class GoTestSelectionTest(unittest.TestCase):
             FILE=file,
             GOWORK="off",
             GOFLAGS="",
+            # The shell's logical directory, as `mise run` hands it over.
+            PWD=str(cwd or self.repo),
             GO_TEST_MOD="mod",
             GO_TEST_TAGS=tags,
             GO_TEST_PATHS="./...",
         )
         result = subprocess.run(
-            [BASH, "-c", DRIVER], cwd=self.repo, env=env, capture_output=True, text=True
+            [BASH, "-c", DRIVER], cwd=cwd or self.repo, env=env, capture_output=True, text=True
         )
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         words = shlex.split(result.stdout)
@@ -170,6 +178,80 @@ class GoTestSelectionTest(unittest.TestCase):
         self.assertEqual(targets, ["./other", "./pkg"])
         targets, _ = self.targets(file, tags="integration")
         self.assertEqual(targets, ["./pkg/inner", "./pkg"])
+
+    def test_white_box_tests_count_like_black_box_ones(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository", white_box=True)
+        self.source("compiler")
+        self.add_tests("compiler", white_box=True)
+        self.source("test/compiler")
+        self.add_tests("test/compiler", white_box=True)
+        targets, _ = self.targets(file)
+        self.assertEqual(
+            targets, ["./compiler/repository", "./compiler", "./test/compiler"]
+        )
+
+    def test_working_directory_reached_through_a_symlink(self):
+        file = self.source("compiler/repository")
+        self.add_tests("compiler/repository")
+        self.source("compiler")
+        self.add_tests("compiler")
+        self.add_tests("test/compiler")
+        link = self.repo.parent / "link"
+        link.symlink_to(self.repo, target_is_directory=True)
+        targets, _ = self.targets(file, cwd=link)
+        self.assertEqual(
+            targets, ["./compiler/repository", "./compiler", "./test/compiler"]
+        )
+
+    def test_ancestor_with_an_embed_directive_is_not_a_target(self):
+        file = self.source("anc/pkg")
+        self.add_tests("anc/pkg")
+        self.source("anc")
+        self.add_tests("anc")
+        (self.repo / "anc/asset.txt").write_text("x\n")
+        (self.repo / "anc/embed.go").write_text(
+            'package anc\n\nimport _ "embed"\n\n//go:embed asset.txt\nvar Asset string\n'
+        )
+        # The module root embeds too; a/b has a clean ancestor to compare.
+        (self.repo / "asset.txt").write_text("x\n")
+        (self.repo / "m.go").write_text(
+            'package m\n\nimport _ "embed"\n\n//go:embed asset.txt\nvar Asset string\n'
+        )
+        (self.repo / "m_test.go").write_text(
+            'package m_test\n\nimport "testing"\n\nfunc TestRoot(t *testing.T) {}\n'
+        )
+        other = self.source("a/b")
+        self.add_tests("a/b")
+        self.source("a")
+        self.add_tests("a")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./anc/pkg"])
+        targets, _ = self.targets(other)
+        self.assertEqual(targets, ["./a/b", "./a"])
+
+    def test_ancestor_that_needs_a_directory_the_worker_does_not_link(self):
+        # mutator leaves build/ (and dist/, out/, ...) out of a worker at
+        # every level from the module root down to the mutated package.
+        file = self.source("anc/pkg")
+        self.add_tests("anc/pkg")
+        self.source("build")
+        (self.repo / "anc").mkdir(exist_ok=True)
+        (self.repo / "anc/anc.go").write_text(
+            'package anc\n\nimport "ex.com/m/build"\n\n// V is a value.\nvar V = build.V\n'
+        )
+        self.add_tests("anc")
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./anc/pkg"])
+        # The same import from a directory that is linked keeps the ancestor.
+        (self.repo / "build").rename(self.repo / "lib")
+        (self.repo / "lib/build.go").rename(self.repo / "lib/lib.go")
+        (self.repo / "lib/lib.go").write_text("package lib\n\n// V is a value.\nvar V = 1\n")
+        (self.repo / "anc/anc.go").write_text(
+            'package anc\n\nimport "ex.com/m/lib"\n\n// V is a value.\nvar V = lib.V\n'
+        )
+        targets, _ = self.targets(file)
+        self.assertEqual(targets, ["./anc/pkg", "./anc"])
 
     def test_ancestor_without_tests_is_not_a_target(self):
         file = self.source("compiler/repository")

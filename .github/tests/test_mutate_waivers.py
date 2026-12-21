@@ -14,7 +14,8 @@ package) and are skipped without one.
 
 A SURVIVED site is waived only by a marker on its own line, in a line comment,
 that names its exact mutation and gives a reason; any other survivor still
-fails the atom. What is a comment is the grammar's call: marker text inside a
+fails the atom. Each quoted mutation waives one site, so a line with two sites
+of one mutation needs it named twice. What is a comment is the grammar's call: marker text inside a
 string, a multi-line string or template literal, or JSX text is not a waiver
 and is not reported as one, while a comment after a closed string, a floor
 division, a private field, a block comment or another directive is. A waiver
@@ -26,13 +27,17 @@ failing baseline) reads no waiver, a survivor mutator reports in a form the
 gate cannot read fails the file with no waiver applied, and so does a source
 the waiver pass cannot parse, or a waiver pass whose exit status and verdict
 disagree. The job-summary report carries the verdict
-lines, and a file with no marker gets no waiver line at all.
+lines, with a line of its own when the pass failed, and a file with no marker
+gets no waiver line at all. A killed mutant's waiver is also a warning
+annotation under GitHub Actions. One atom run over several files fails when
+any of them does, whatever their order.
 """
 
 import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +70,13 @@ BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 STUB = """#!/usr/bin/env bash
 for arg in "$@"; do
   if [ "$arg" = mutator ]; then
+    # One canned log per mutated file when the case wrote one, else the
+    # shared one. The file is mutator's last argument.
+    own="$STUB_SITE_LOG.d/$(basename "${@: -1}")"
+    if [ -f "$own" ]; then
+      cat "$own"
+      exit "$(cat "$own.exit")"
+    fi
     cat "$STUB_SITE_LOG"
     exit "$STUB_EXIT"
   fi
@@ -80,13 +92,18 @@ PATH="$STUB_ORIG_PATH" exec "$REAL_UVX" "$@"
 DRIVER = """
 set -euo pipefail
 source "$LIB"
-quality_mutate_file "$SRC" "true" "$REPORT" ${MUTATE_ROOT:+"$MUTATE_ROOT" "$MUTATE_PATH"}
+IFS=: read -ra sources <<< "$SRC"
+for source in "${sources[@]}"; do
+  quality_mutate_file "$source" "true" "$REPORT" ${MUTATE_ROOT:+"$MUTATE_ROOT" "$MUTATE_PATH"}
+done
 quality_mutate_exit go:mutate
 """
 TOTAL = "Total   1   1   0   2   50.0%\n"
 
 
 def load_script():
+    # No __pycache__ beside the script in .mise/tasks/lib.
+    sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("mutate_waive", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -152,6 +169,7 @@ class VerdictTest(unittest.TestCase):
                 (4, '//mutate:equivalent "+ -> -" killed'),
                 (5, '//mutate:equivalent "+ -> -"'),
                 (6, "//mutate:equivalent capacity only"),
+                (7, '//mutate:equivalent "" "+ -> -" reason'),
             ],
             "UNCOVERED a.go:3 + -> -\nKILLED    a.go:4 + -> -\nKILLED    a.go:5 + -> -\n",
         )
@@ -159,12 +177,13 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                'STALE     a.go:2 "+ -> *": no site on this line has this mutation',
+                'STALE     a.go:2 "+ -> *": no site on this line is left for it to waive',
                 'STALE     a.go:3 "+ -> -": the site with this mutation is UNCOVERED',
                 'NOTICE    a.go:4 "+ -> -" is waived, and a site with this mutation was killed',
                 "MALFORMED a.go:5 gives no reason",
                 "MALFORMED a.go:6 names no mutation",
-                "Waivers: 0 waived, 2 stale, 2 malformed",
+                "MALFORMED a.go:7 names an empty mutation",
+                "Waivers: 0 waived, 2 stale, 3 malformed",
             ],
         )
 
@@ -180,6 +199,58 @@ class VerdictTest(unittest.TestCase):
                 self.assertEqual(
                     lines[0], 'STALE     a.go:2 "+ -> -": the site with this mutation is UNCOVERED'
                 )
+
+    def test_each_quoted_mutation_waives_one_site(self):
+        two = "SURVIVED  a.go:2 + -> -\nSURVIVED  a.go:2 + -> -\n"
+        lines, passed = self.verdict([(2, '//mutate:equivalent "+ -> -" first plus only')], two)
+        self.assertFalse(passed)
+        self.assertEqual(
+            lines,
+            [
+                "WAIVED    a.go:2 + -> -  # first plus only",
+                "SURVIVED  a.go:2 + -> -",
+                "Waivers: 1 waived, 0 stale, 0 malformed",
+            ],
+        )
+        lines, passed = self.verdict([(2, '//mutate:equivalent "+ -> -" "+ -> -" both')], two)
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines[-1], "Waivers: 2 waived, 0 stale, 0 malformed")
+
+    def test_entry_with_no_survivor_left_is_stale_or_a_notice(self):
+        twice = [(2, '//mutate:equivalent "+ -> -" "+ -> -" both')]
+        lines, passed = self.verdict(twice, "SURVIVED  a.go:2 + -> -\n")
+        self.assertFalse(passed)
+        self.assertIn('STALE     a.go:2 "+ -> -": no site on this line is left for it to waive', lines)
+        lines, passed = self.verdict(twice, "SURVIVED  a.go:2 + -> -\nKILLED    a.go:2 + -> -\n")
+        self.assertTrue(passed, lines)
+        self.assertIn('NOTICE    a.go:2 "+ -> -" is waived, and a site with this mutation was killed', lines)
+
+    def test_uncovered_site_beside_a_waived_one_is_not_stale(self):
+        lines, passed = self.verdict(
+            [(2, '//mutate:equivalent "+ -> -" reason')],
+            "SURVIVED  a.go:2 + -> -\nUNCOVERED a.go:2 + -> -\n",
+        )
+        self.assertTrue(passed, lines)
+
+    def test_file_name_with_a_space(self):
+        lines, passed = self.verdict(
+            [(2, '//mutate:equivalent "+ -> -" reason')], "SURVIVED  my dir/a b.go:2 + -> -\n"
+        )
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines[0], "WAIVED    my dir/a b.go:2 + -> -  # reason")
+
+    def test_log_is_split_at_newlines_only(self):
+        # A file name holding U+2028 must not turn one log line into several:
+        # the caller counts SURVIVED lines with grep, which splits at \n only.
+        ghost = "SURVIVED  q.go:9 + -> -"
+        log = (
+            f"SURVIVED  p\u2028{ghost}\u2028x.go:7 + -> -\n"
+            f"SURVIVED  p\u2028{ghost}\u2028x.go:10 + -> -\n"
+        )
+        lines, passed = self.verdict([(9, '//mutate:equivalent "+ -> -" reason')], log)
+        self.assertFalse(passed)
+        self.assertEqual(sum(line.startswith("SURVIVED") for line in lines), 2)
+        self.assertFalse([line for line in lines if line.startswith("WAIVED")], lines)
 
     def test_notice_alone_passes(self):
         lines, passed = self.verdict(
@@ -219,6 +290,8 @@ class AtomWaiverTest(unittest.TestCase):
     def run_file(self, source, sites, name="a.go", mutator_exit=None, **extra):
         """Run one file through the gate; return (exit status, output, report)."""
         (self.repo / name).write_text(source)
+        # The report is appended to; each run reads only what it wrote.
+        self.report.unlink(missing_ok=True)
         log = self.tmp / "sites.log"
         log.write_text(sites + TOTAL)
         if mutator_exit is None:
@@ -296,7 +369,7 @@ class AtomWaiverTest(unittest.TestCase):
             "SURVIVED  a.go:2 + -> -\n",
         )
         self.assertEqual(code, 1, out)
-        self.assertIn('STALE     a.go:2 "+ -> *": no site on this line has this mutation', report)
+        self.assertIn('STALE     a.go:2 "+ -> *": no site on this line is left for it to waive', report)
         self.assertIn("mutate:equivalent waiver", out)
         self.assertIn("SURVIVED  a.go:2 + -> -", report)
 
@@ -552,6 +625,75 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn("the waiver pass failed", out)
                 self.assertIn("unreadable mutate:equivalent waiver", out)
+                self.assertIn("UNREADABLE a.go: the waiver pass failed", report)
+
+    def run_files(self, files, **extra):
+        """Run several files through one atom run. files is a list of
+        (name, source, sites); each gets its own canned mutator log."""
+        logs = self.tmp / "sites.log.d"
+        logs.mkdir(exist_ok=True)
+        for name, source, sites in files:
+            (self.repo / name).write_text(source)
+            (logs / name).write_text(sites + TOTAL)
+            (logs / f"{name}.exit").write_text("3" if "SURVIVED" in sites else "0")
+        first_name, first_source, first_sites = files[0]
+        try:
+            return self.run_file(
+                first_source, first_sites, name=first_name, SRC=":".join(f[0] for f in files), **extra
+            )
+        finally:
+            shutil.rmtree(logs)
+
+    def test_one_file_does_not_clear_another_files_failure(self):
+        clean = ("clean.go", "package a\n\nvar y = n + 2\n", "KILLED    clean.go:3 + -> -\n")
+        waived = (
+            "waived.go",
+            'package a\n\nvar w = n + 1 //mutate:equivalent "+ -> -" reason\n',
+            "SURVIVED  waived.go:3 + -> -\n",
+        )
+        stale = (
+            "stale.go",
+            'package a\n\nvar s = n + 1 //mutate:equivalent "+ -> *" typo\n',
+            "KILLED    stale.go:3 + -> -\n",
+        )
+        survivor = ("left.go", "package a\n\nvar l = n + 1\n", "SURVIVED  left.go:3 + -> -\n")
+        cases = {
+            "stale then clean": ([stale, clean], "mutate:equivalent waiver"),
+            "clean then stale": ([clean, stale], "mutate:equivalent waiver"),
+            "survivor then all waived": ([survivor, waived], "surviving mutants"),
+            "all waived then survivor": ([waived, survivor], "surviving mutants"),
+        }
+        for name, (files, message) in cases.items():
+            with self.subTest(name=name):
+                code, out, report = self.run_files(files)
+                self.assertEqual(code, 1, out)
+                self.assertIn(message, out)
+                for file_name, _, _ in files:
+                    self.assertIn(f"== {file_name} (exit ", report)
+        code, out, _ = self.run_files([clean, waived])
+        self.assertEqual(code, 0, out)
+
+    def test_notice_is_a_warning_annotation_under_github_actions(self):
+        source = 'package a\n\nvar x = n + 1 //mutate:equivalent "+ -> -" reason\n'
+        sites = "KILLED    a.go:3 + -> -\n"
+        code, out, _ = self.run_file(source, sites, GITHUB_ACTIONS="true")
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            '::warning title=mutate:equivalent waiver on a killed mutant::a.go:3 "+ -> -" is waived',
+            out,
+        )
+        code, out, _ = self.run_file(source, sites)
+        self.assertNotIn("::warning", out)
+
+    def test_one_marker_entry_waives_one_of_two_same_sites(self):
+        source = "package a\n\nfunc f(a, b, c int) int {\n\treturn a + b + c //mutate:equivalent \"+ -> -\" first plus only\n}\n"
+        code, out, report = self.run_file(
+            source, "SURVIVED  a.go:4 + -> -\nSURVIVED  a.go:4 + -> -\n"
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("WAIVED    a.go:4 + -> -", report)
+        self.assertIn("SURVIVED  a.go:4 + -> -", report)
+        self.assertIn("Waivers: 1 waived, 0 stale, 0 malformed", report)
 
     def test_many_survivors_still_fail(self):
         # More verdict text than a pipe buffer holds: the checks must read all
@@ -566,6 +708,12 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertEqual(code, 1, out[-400:])
                 self.assertIn("surviving mutants", out)
                 self.assertIn("== a.go (exit 3)", report)
+                # The verdict itself was read, not replaced by the fallback
+                # that follows a failed waiver pass.
+                self.assertNotIn("the waiver pass failed", out)
+                self.assertNotIn("could not read", out)
+                if marker:
+                    self.assertIn("WAIVED    a.go:3 1 -> 0", report)
 
     def test_stale_waiver_after_many_lines_still_fails(self):
         sites = "".join(f"KILLED    a.go:{n} + -> -\n" for n in range(4, 10004))
@@ -574,6 +722,7 @@ class AtomWaiverTest(unittest.TestCase):
         )
         self.assertEqual(code, 1, out[-400:])
         self.assertIn("STALE     a.go:3", report)
+        self.assertNotIn("the waiver pass failed", out)
 
     def test_file_without_a_marker_reports_as_before(self):
         code, out, report = self.run_file(
