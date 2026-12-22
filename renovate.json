@@ -154,12 +154,12 @@
     },
     {
       "customType": "regex",
-      "description": "Update the ShellCheck pin in the mise task lint atom",
+      "description": "Update the ShellCheck pins in the mise task lint atoms (iac:shellcheck, iac:arbitre)",
       "managerFilePatterns": [
-        "/^\\.mise/tasks/iac/shellcheck$/"
+        "/^\\.mise/tasks/iac/(shellcheck|arbitre)$/"
       ],
       "matchStrings": [
-        "#MISE tools=\\{shellcheck=\\\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\\\"\\}"
+        "shellcheck=\\\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\\\""
       ],
       "depNameTemplate": "koalaman/shellcheck",
       "datasourceTemplate": "github-releases",

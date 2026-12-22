@@ -455,6 +455,13 @@
       ]
     },
     {
+      "description": "Never automerge arbitre: a minor release can add error-level rules to its default profile, which iac:arbitre runs, so a bump can fail every gate that includes the atom",
+      "matchDepNames": [
+        "jdx/arbitre"
+      ],
+      "automerge": false
+    },
+    {
       "description": "Never automerge a major update. Kept last in the preset so no earlier rule re-enables it; a consuming repository rule that sets automerge true must restrict itself with matchUpdateTypes or add its own major rule after it, because repository rules are applied after the preset.",
       "matchUpdateTypes": [
         "major"
