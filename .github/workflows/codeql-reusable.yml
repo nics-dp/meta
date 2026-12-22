@@ -38,6 +38,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 45
     permissions:
       security-events: write
       packages: read
@@ -63,7 +64,11 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # Org-wide: private modules and submodules can come from any
+          # nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

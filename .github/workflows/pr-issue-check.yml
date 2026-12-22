@@ -103,6 +103,7 @@ permissions: {}
 jobs:
   pr-issue-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       # GraphQL closingIssuesReferences lookup on the PR itself. issues: read
       # is required too: the referenced nodes are Issue objects, and without
@@ -244,6 +245,7 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
           # Scope the minted token down to exactly what the lookup needs (a
           # linked issue may live in another org repo, so no `repositories:`

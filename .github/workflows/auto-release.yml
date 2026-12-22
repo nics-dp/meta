@@ -99,6 +99,7 @@ jobs:
     permissions:
       contents: write # GITHUB_TOKEN creates the auto-release/<version> or ci/auto-release/<version> snapshot (unprotected)
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 60
     # This driver targets Linux runners (ubuntu-latest, or a Linux self-hosted group
     # via runs_on); every run: step uses POSIX/bash. Pin bash so a runner whose default
     # shell differs still works. Full cross-OS (Windows) is not a goal.
@@ -201,7 +202,11 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # Org-wide: private modules and submodules can come from any
+          # nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - name: Configure job-local git
         env:
@@ -235,6 +240,11 @@ jobs:
           client-id: ${{ vars.PRE_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.pre_release_app_private_key }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          # workflows: a merge into main or the source branch can carry
+          # workflow file changes.
+          permission-contents: write
+          permission-workflows: write
 
       # Snapshot the exact source_branch commit being released into TARGET_BRANCH (unprotected
       # namespace; auto-release/* and ci/auto-release/* are not in the main/dev ruleset).
@@ -321,7 +331,9 @@ jobs:
         uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: ${{ inputs.mise_version }}
-          cache: true
+          # A release job must not restore a cache that another run could
+          # have written.
+          cache: false
           experimental: true
 
       # Full release validation: init (deps/submodules/vendor) -> generate -> api-fix

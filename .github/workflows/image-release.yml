@@ -207,6 +207,7 @@ env:
 jobs:
   build-and-push:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 45
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
     permissions:
@@ -229,7 +230,11 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # Org-wide: private modules and submodules can come from any
+          # nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - name: Log in to DockerHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
