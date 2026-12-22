@@ -46,6 +46,7 @@ jobs:
   build:
     name: Build and push mise-tools
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -167,6 +168,7 @@ jobs:
     name: Attest build provenance
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       attestations: write
       id-token: write

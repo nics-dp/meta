@@ -142,6 +142,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.result }}
       version: ${{ steps.version.outputs.version }}
@@ -211,6 +212,7 @@ jobs:
 
       - name: Generate build matrix
         id: matrix
+        shell: bash  # -eo pipefail: a failing tr or jq must fail the step
         env:
           PLATFORMS: ${{ inputs.platforms }}
           RUNS_ON_LINUX: ${{ inputs.runs_on }}
@@ -242,6 +244,7 @@ jobs:
   build:
     needs: prepare
     runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -263,7 +266,11 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # Org-wide: private modules and submodules can come from any
+          # nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -475,6 +482,7 @@ jobs:
     needs: [prepare, build]
     if: ${{ !inputs.snapshot }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       # attestations + id-token: write are required for
