@@ -11,8 +11,6 @@ rules:
       - image-release.yml:236
       - lib-dead-code.yml:56
       - license-inventory.yml:47
-      - mise-task.yml:147
-      - mise-task.yml:151
       - pr-issue-check.yml:249
       - sbom-source.yml:64
       - security-sarif.yml:155
