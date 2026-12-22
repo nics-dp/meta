@@ -1,0 +1,8 @@
+profile: default
+
+rules:
+  unpinned-uses:
+    policies:
+      # The self-* workflows run this repository's reusable workflows at @main
+      # on purpose, to dogfood what consumers pin.
+      nics-dp/meta: ref-pin

@@ -204,7 +204,7 @@
       "matchDepNames": [
         "golangci/golangci-lint",
         "hadolint/hadolint",
-        "rhysd/actionlint",
+        "jdx/arbitre",
         "anchore/syft",
         "charmbracelet/gum",
         "snyk/parlay"
@@ -230,7 +230,7 @@
       "matchDepNames": [
         "golangci/golangci-lint",
         "hadolint/hadolint",
-        "rhysd/actionlint",
+        "jdx/arbitre",
         "anchore/syft",
         "charmbracelet/gum",
         "jqlang/jq",

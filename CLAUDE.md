@@ -78,7 +78,7 @@ and the polyrepo map before judging blast radius).
 `mise tasks` lists the facades; `mise tasks ls --hidden` lists the atoms.
 
 - `mise run all` is the whole validation gate and the entry point
-  `auto-release.yml` runs: `mise:validate`, `iac:actionlint`, `iac:shellcheck`,
+  `auto-release.yml` runs: `mise:validate`, `iac:arbitre`, `iac:shellcheck`,
   `iac:zizmor` and `ci` (`iac:trivy` + `ci:meta-semgrep`), all read-only and in
   parallel. There is no build or test task. The release driver fails when
   `mise run all` leaves the working tree modified, so every step of `all` must
@@ -90,7 +90,7 @@ and the polyrepo map before judging blast radius).
   on HIGH or CRITICAL misconfigurations (`--severity HIGH,CRITICAL`) and on a
   Trivy operational error (bad config, scan or DB failure); lower severities
   are not reported.
-- Single workflow file: `mise exec -- actionlint <file>`; then `mise run all`
+- Single workflow file: `mise run iac:arbitre <file>`; then `mise run all`
   before committing a workflow change.
 - Secret scans are not in `all`: `ci.yml` runs `ci:betterleaks` on every PR and
   `ci:trufflehog` only on PRs whose base is `main` or `release/**`;
@@ -386,7 +386,7 @@ before changing any of these; the mechanism is in the code, the history in
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
 
-- The check names in `ci.yml` (`Actionlint`, `Mise Tasks`, `ShellCheck`,
+- The check names in `ci.yml` (`Arbitre`, `Mise Tasks`, `ShellCheck`,
   `Zizmor Action`, `Grype Path (high, fixed)`,
   `GitHub Actions Scanner (experimental)`, `Secret Scan`, `Deep Secret Scan`)
   are what an org-ruleset required-check policy references; `Zizmor Action`
@@ -431,7 +431,7 @@ before changing any of these; the mechanism is in the code, the history in
 ## Testing and style
 
 - There is no general test task. Validation is `mise run all`; run it (and
-  `mise exec -- actionlint <file>` for a single workflow) before committing.
+  `mise run iac:arbitre <file>` for a single workflow) before committing.
   Regression suites live under `.github/tests/`; a change to the semgrep
   suppression filter in `security-sarif.yml` must run
   `test_semgrep_suppression.py`. → the command in
