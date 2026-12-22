@@ -27,7 +27,7 @@ on:
     secrets:
       scorecard_app_private_key:
         required: false
-        description: "Private key of the nics-dp-scorecard GitHub App (paired with the SCORECARD_APP_CLIENT_ID org variable). Minted into a short-lived repo_token so Scorecard's API queries (incl. Branch-Protection, which needs Administration: Read) score on PRIVATE repos. Without it scorecard falls back to GITHUB_TOKEN (queries fail on a private repo) and the run stays non-blocking."
+        description: "Private key of the nics-dp-scorecard GitHub App (paired with the SCORECARD_APP_CLIENT_ID org variable). Minted into a short-lived repo_token so Scorecard's API queries (incl. Branch-Protection, which needs Administration: Read, and Packaging, which needs Actions: Read) score on PRIVATE repos. Without it scorecard falls back to GITHUB_TOKEN (queries fail on a private repo) and the run stays non-blocking."
 
 permissions:
   contents: read
@@ -63,6 +63,7 @@ jobs:
         with:
           client-id: ${{ vars.SCORECARD_APP_CLIENT_ID }}
           private-key: ${{ secrets.scorecard_app_private_key }}
+          permission-actions: read
           permission-administration: read
           permission-checks: read
           permission-contents: read
@@ -89,8 +90,9 @@ jobs:
           results_file: results.sarif
           # repo_token drives all of scorecard's GitHub API queries. The App
           # token carries the reads scorecard needs on a private repo (incl.
-          # Administration: Read for Branch-Protection); falls back to the
-          # default token when the App is not configured.
+          # Administration: Read for Branch-Protection and Actions: Read for
+          # Packaging's workflow-run listing); falls back to the default token
+          # when the App is not configured.
           repo_token: ${{ steps.sc-token.outputs.token || github.token }}
           # Never publish to the public OpenSSF API.
           publish_results: false
