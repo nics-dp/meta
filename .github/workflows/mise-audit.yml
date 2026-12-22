@@ -1,0 +1,208 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: mise-audit
+
+# Audits the tool versions a repository's mise config asks for against OSV.dev
+# (`mise audit --no-global`) and uploads the findings to code scanning
+# (`category: mise-audit`), where each one becomes an alert on the config line
+# that asks for the tool. Findings are informational: the run fails only when
+# the audit cannot run or `directories` is invalid.
+#
+# `directories` lists the config roots to audit, one per line, relative to the
+# repository root. An audit run in a subdirectory also sees the parent configs,
+# so the per-directory logs are merged into one SARIF run and a finding that
+# several directories share is reported once.
+#
+# Caller example (.github/workflows/mise-audit.yml in a consumer repo):
+#   on:
+#     push:
+#       branches: [main, dev]
+#       paths: ["**/mise.toml", ".github/workflows/mise-audit.yml"]
+#     schedule:
+#       - cron: "5 23 * * 0"
+#     workflow_dispatch:
+#   permissions: {}
+#   jobs:
+#     mise-audit:
+#       permissions:
+#         contents: read
+#         security-events: write
+#       uses: nics-dp/meta/.github/workflows/mise-audit.yml@<sha> # main
+#       with:
+#         directories: |
+#           .
+#           frontend
+on:
+  workflow_call:
+    inputs:
+      directories:
+        description: "Config roots to audit, one per line, relative to the repository root"
+        required: false
+        type: string
+        default: "."
+      disable_tools:
+        description: "Comma-separated tools to leave out (MISE_DISABLE_TOOLS)"
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  audit:
+    # Pinned to ubuntu-latest: the audit only reads config files and queries
+    # OSV.dev, so it has no runner needs a caller would change.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Nothing is installed: the audit reads versions from the config.
+      # `mise audit --format sarif` needs mise 2026.12.13 or later.
+      - name: Install mise
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: "2026.12.15"
+          install: false
+          cache: false
+
+      - name: Audit mise config
+        id: audit
+        env:
+          DIRECTORIES: ${{ inputs.directories }}
+          MISE_DISABLE_TOOLS: ${{ inputs.disable_tools }}
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+          # Without a token mise resolves github:/aqua: versions anonymously and
+          # hits the 60-requests-per-hour limit, leaving those tools unchecked.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          logs="${RUNNER_TEMP:?}/mise-audit"
+          rm -rf "${logs:?}"
+          mkdir -p "$logs"
+          n=0
+          while IFS= read -r dir || [ -n "$dir" ]; do
+            dir="${dir#"${dir%%[![:space:]]*}"}"
+            dir="${dir%"${dir##*[![:space:]]}"}"
+            [ -n "$dir" ] || continue
+            case "$dir" in
+              /* | .. | ../* | */.. | */../*)
+                echo "::error::directories entry must stay inside the repository: $dir"
+                exit 1
+                ;;
+            esac
+            if [ ! -d "$dir" ]; then
+              echo "::error::directories entry is not a directory: $dir"
+              exit 1
+            fi
+            n=$((n + 1))
+            log="$logs/$n.sarif"
+            status=0
+            (cd "$dir" && mise audit --no-global --format sarif) >"$log" || status=$?
+            # Exit 1 means findings; any other failure means the audit did not run.
+            if [ "$status" -gt 1 ]; then
+              echo "::error::mise audit in $dir failed with exit $status"
+              exit "$status"
+            fi
+            if ! jq -e '.runs | length > 0' "$log" >/dev/null 2>&1; then
+              echo "::error::mise audit in $dir wrote no SARIF log"
+              exit 1
+            fi
+            if [ "$status" -eq 1 ] && [ "$(jq '[.runs[].results[]] | length' "$log")" -eq 0 ]; then
+              echo "::error::mise audit in $dir exited 1 without any finding"
+              exit 1
+            fi
+          done <<<"$DIRECTORIES"
+          if [ "$n" -eq 0 ]; then
+            echo "::error::directories lists no directory"
+            exit 1
+          fi
+          # One run: rules unioned by id, results deduplicated by advisory and
+          # config line, and each ruleIndex pointed at the merged rule list.
+          jq -s '
+            ([.[].runs[].tool.driver.rules[]?] | unique_by(.id)) as $rules
+            | ($rules | to_entries | map({key: .value.id, value: .key}) | from_entries) as $index
+            | {
+                "$schema": .[0]["$schema"],
+                version: .[0].version,
+                runs: [{
+                  tool: {driver: (.[0].runs[0].tool.driver + {rules: $rules})},
+                  invocations: [{
+                    executionSuccessful: true,
+                    toolExecutionNotifications:
+                      ([.[].runs[].invocations[]?.toolExecutionNotifications[]?] | unique)
+                  }],
+                  results: (
+                    [.[].runs[].results[]]
+                    | unique_by([
+                        .ruleId,
+                        (.locations[0].physicalLocation.artifactLocation.uri // ""),
+                        (.locations[0].physicalLocation.region.startLine // 0)
+                      ])
+                    | map(.ruleIndex = $index[.ruleId])
+                  )
+                }]
+              }' "$logs"/*.sarif >mise-audit.sarif
+          count="$(jq '.runs[0].results | length' mise-audit.sarif)"
+          {
+            echo "## mise audit: $count finding(s)"
+            if [ "$count" -gt 0 ]; then
+              echo
+              echo "| Advisory | Location | Summary |"
+              echo "| --- | --- | --- |"
+              jq -r '.runs[0].results[]
+                | [.ruleId,
+                   ((.locations[0].physicalLocation.artifactLocation.uri // "-")
+                     + ":" + ((.locations[0].physicalLocation.region.startLine // 0) | tostring)),
+                   (.message.text | gsub("[|\n]"; " "))]
+                | "| " + join(" | ") + " |"' mise-audit.sarif
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Keep SARIF for the upload job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mise-audit-sarif
+          path: mise-audit.sarif
+          retention-days: 7
+
+      - name: Remove audit logs
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:?}/mise-audit"
+
+  # A separate job holds security-events: write, so the job that runs mise
+  # against the caller's config never has it.
+  upload:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch SARIF
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mise-audit-sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: mise-audit.sarif
+          category: mise-audit

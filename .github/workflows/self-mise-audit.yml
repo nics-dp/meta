@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: self-mise-audit
+
+# meta audits its own mise.toml through its mise-audit.yml reusable. The local
+# path (not @main) lets a pull request that changes the reusable run its copy.
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - mise.toml
+      - .github/workflows/mise-audit.yml
+      - .github/workflows/self-mise-audit.yml
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - mise.toml
+      - .github/workflows/mise-audit.yml
+      - .github/workflows/self-mise-audit.yml
+  schedule:
+    - cron: "17 23 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  mise-audit:
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/mise-audit.yml
