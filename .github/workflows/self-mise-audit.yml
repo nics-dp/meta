@@ -29,6 +29,7 @@ permissions: {}
 jobs:
   mise-audit:
     permissions:
+      actions: read
       contents: read
       security-events: write
     uses: ./.github/workflows/mise-audit.yml

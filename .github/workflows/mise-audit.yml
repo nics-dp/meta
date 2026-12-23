@@ -32,6 +32,7 @@ name: mise-audit
 #   jobs:
 #     mise-audit:
 #       permissions:
+#         actions: read
 #         contents: read
 #         security-events: write
 #       uses: nics-dp/meta/.github/workflows/mise-audit.yml@<sha> # main
@@ -202,12 +203,15 @@ jobs:
         run: rm -rf "${RUNNER_TEMP:?}/mise-audit"
 
   # A separate job holds security-events: write, so the job that runs mise
-  # against the caller's config never has it.
+  # against the caller's config never has it. upload-sarif reads the workflow
+  # run to build the analysis key, which needs actions: read in a private
+  # repository.
   upload:
     needs: audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       security-events: write
     steps:
