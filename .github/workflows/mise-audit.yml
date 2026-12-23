@@ -9,7 +9,8 @@ name: mise-audit
 # the audit cannot run or `directories` is invalid.
 #
 # `directories` lists the config roots to audit, one per line, relative to the
-# repository root. An audit run in a subdirectory also sees the parent configs,
+# repository root; each must resolve, symlinks included, to a directory inside
+# the checkout. An audit run in a subdirectory also sees the parent configs,
 # so the per-directory logs are merged into one SARIF run and a finding that
 # several directories share is reported once.
 #
@@ -102,6 +103,7 @@ jobs:
           logs="${RUNNER_TEMP:?}/mise-audit"
           rm -rf "${logs:?}"
           mkdir -p "$logs"
+          root="$(pwd -P)"
           n=0
           while IFS= read -r dir || [ -n "$dir" ]; do
             dir="${dir#"${dir%%[![:space:]]*}"}"
@@ -117,6 +119,15 @@ jobs:
               echo "::error::directories entry is not a directory: $dir"
               exit 1
             fi
+            # -d follows symlinks, so compare the physical path with the checkout.
+            real="$(CDPATH='' cd -- "$dir" && pwd -P)"
+            case "$real" in
+              "$root" | "$root"/*) ;;
+              *)
+                echo "::error::directories entry resolves outside the repository: $dir"
+                exit 1
+                ;;
+            esac
             n=$((n + 1))
             log="$logs/$n.sarif"
             status=0
