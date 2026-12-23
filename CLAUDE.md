@@ -39,8 +39,8 @@ and the polyrepo map before judging blast radius).
   `codeql-reusable.yml`, `security-sarif.yml`, `dependency-review.yml`,
   `scorecard.yml`, `go-dependency-submission.yml`,
   `node-dependency-submission.yml`, `artifacts-comment.yml`,
-  `pr-issue-check.yml`. Meta's own: `ci.yml`, `codeql.yml`, the `self-*.yml`
-  callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
+  `pr-issue-check.yml`, `mise-audit.yml`. Meta's own: `ci.yml`, `codeql.yml`,
+  the `self-*.yml` callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
   the private `ghcr.io/nics-dp/mise-tools` image from the atoms' tool pins, whose
   `[tools]` `.github/scripts/mise-tools-toml.py` generates), and
   `license-inventory.yml` (weekly org-wide license check of every repository's
@@ -291,9 +291,11 @@ before changing any of these; the mechanism is in the code, the history in
 - `MISE_MINIMUM_RELEASE_AGE: "0"` stays; `jdx/mise-action` pins an exact mise
   version, not `latest`; `MISE_USE_VERSIONS_HOST` is left at the mise default.
   The version pin is carried in `mise-task.yml`, `auto-release.yml`'s
-  `mise_version` default, `self-release.yml`, `mise-tools-image.yml` and
-  `security-sarif.yml`'s gosec install, and the "synchronized mise pins" custom
-  manager in `renovate.json` bumps them together.
+  `mise_version` default, `self-release.yml`, `mise-tools-image.yml`,
+  `security-sarif.yml`'s gosec install and `mise-audit.yml`, and the
+  "synchronized mise pins" custom manager in `renovate.json` bumps them
+  together. `mise-audit.yml` needs a mise with `mise audit --format sarif`, so
+  its pin may lead the others until that manager's next bump.
   → the `env:` comment on the `run` job.
 - `inputs.task` reaches the shell through an env variable and `read -ra`, never
   an inline `${{ }}` (semgrep run-shell-injection). → the "Run" step comment.
@@ -323,6 +325,15 @@ before changing any of these; the mechanism is in the code, the history in
   drops a `VulnerabilitiesID` finding whose sole vuln is that id; Grype needs no
   filter because `only-fixed: true` already excludes it. Each filter keeps the
   original SARIF on error. → the filter steps naming that id.
+- `mise-audit.yml` is informational: findings go to code scanning
+  (`category: mise-audit`) and the run fails only when the audit cannot run or
+  `directories` is invalid. The per-directory logs are merged into one SARIF
+  run because an audit in a subdirectory also reports its parent configs. Only
+  `[tools]` pins are audited, not task-level tools. The caller's config loads
+  as trusted, so its `exec()` templates run in the audit job: never call it
+  from `pull_request_target`. Only the upload job holds
+  `security-events: write`. → the header comment and the "Audit mise config"
+  step.
 - `scorecard.yml` never publishes to the public OpenSSF API:
   `publish_results: false` is hardcoded and the `publish` input is kept only for
   caller compatibility. The posture-noise filter writes `results.filtered.sarif`
@@ -446,8 +457,9 @@ before changing any of these; the mechanism is in the code, the history in
   builtins or expansions (`declare -A`, `mapfile`, `${v,,}`).
 - Workflows: every `uses:` of an external action is SHA-pinned with a version
   comment. Reusable workflows are the deliberate exception: `ci.yml` calls
-  `mise-task.yml` by local path and the `self-*.yml` callers use `@main`, the
-  same mutable ref every consumer uses. Workflow inputs cross into `run:`
+  `mise-task.yml` and `self-mise-audit.yml` calls `mise-audit.yml` by local
+  path, so a pull request that changes the reusable runs its own copy; the
+  other `self-*.yml` callers use `@main`. Workflow inputs cross into `run:`
   through `env:`, not inline expressions. Private job state — the gitconfigs
   that carry App tokens, `security-sarif.yml`'s `GOBIN` and gosec mise root,
   `mise-task.yml`'s job-local Go cache roots — lives under `RUNNER_TEMP` and is
@@ -477,6 +489,7 @@ consumer uses a contract.
 | `image-release.yml` + `sbom-image.yml`                                                                              | dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle                                                                                                                                                                                                                                               |
 | `security-sarif.yml` / `scorecard.yml`                                                                              | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, otel-bundle, dcf-local-env, dcf-smoke (not dcf-mcp)                                                                                                                                                                                              |
 | `dependency-review.yml`                                                                                             | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, dcf-local-env                                                                                                                                                                                                              |
+| `mise-audit.yml`                                                                                                    | none: no consumer calls it yet                                                                                                                                                                                                                                                                                                               |
 | `go-dependency-submission.yml` / `node-dependency-submission.yml`                                                   | Go: libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-service, dcf-synth, otel-bundle. Node: dcf-platform `frontend/`, dcf-access `frontend/`, dcf-catalog `frontend/`                                                                                                                                                              |
 | `configs/*` fetched at atom runtime (`META_CONFIG_BASE`)                                                            | dcf-platform `frontend/` and dcf-catalog `frontend/` set `META_CONFIG_BASE` explicitly to the default; dcf-access `frontend/` relies on the default; dcf-platform `frontend/`, dcf-access `frontend/` and dcf-catalog `frontend/` commit the vitest / vite config and knip config that `node:test` / `node:knip` require                     |
 | `renovate-preset.json` via `github>nics-dp/meta:renovate-preset`                                                    | every consumer above except dcf-mcp, dcf-autoCICD and dcf-cfg-templates, which had no `renovate.json` on `origin/dev`; plus dcf-claude-plugins, which consumes the preset only (no `mise.toml`, no workflow calls)                                                                                                                           |
