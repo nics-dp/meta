@@ -13,6 +13,13 @@ name: mise-audit
 # so the per-directory logs are merged into one SARIF run and a finding that
 # several directories share is reported once.
 #
+# Only `[tools]` pins are audited; tools a task declares (`#MISE tools=` in a
+# task file, `tools` in a `[tasks.*]` table) are not.
+#
+# The audit loads the caller's config as trusted, so `exec()` templates and
+# `[env] _.source` scripts in it run in the audit job. Never call this workflow
+# from `pull_request_target`.
+#
 # Caller example (.github/workflows/mise-audit.yml in a consumer repo):
 #   on:
 #     push:
@@ -53,8 +60,8 @@ env:
 
 jobs:
   audit:
-    # Pinned to ubuntu-latest: the audit only reads config files and queries
-    # OSV.dev, so it has no runner needs a caller would change.
+    # Pinned to ubuntu-latest: the audit installs nothing and only needs mise,
+    # jq and network access to OSV.dev and GitHub.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -83,8 +90,8 @@ jobs:
           DIRECTORIES: ${{ inputs.directories }}
           MISE_DISABLE_TOOLS: ${{ inputs.disable_tools }}
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-          # Without a token mise resolves github:/aqua: versions anonymously and
-          # hits the 60-requests-per-hour limit, leaving those tools unchecked.
+          # Without a token mise resolves github:/aqua: versions anonymously,
+          # under the 60-requests-per-hour limit.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -109,8 +116,10 @@ jobs:
             n=$((n + 1))
             log="$logs/$n.sarif"
             status=0
-            (cd "$dir" && mise audit --no-global --format sarif) >"$log" || status=$?
-            # Exit 1 means findings; any other failure means the audit did not run.
+            # stdin is the directory list; a config command must not consume it.
+            (cd "$dir" && mise audit --no-global --format sarif) </dev/null >"$log" || status=$?
+            # Exit 1 means findings, but mise also exits 1 on an error; then the
+            # log is empty, which the SARIF check below catches.
             if [ "$status" -gt 1 ]; then
               echo "::error::mise audit in $dir failed with exit $status"
               exit "$status"
@@ -128,8 +137,9 @@ jobs:
             echo "::error::directories lists no directory"
             exit 1
           fi
-          # One run: rules unioned by id, results deduplicated by advisory and
-          # config line, and each ruleIndex pointed at the merged rule list.
+          # One run: rules unioned by id, results deduplicated by advisory, tool
+          # version and config line, and each ruleIndex pointed at the merged
+          # rule list.
           jq -s '
             ([.[].runs[].tool.driver.rules[]?] | unique_by(.id)) as $rules
             | ($rules | to_entries | map({key: .value.id, value: .key}) | from_entries) as $index
@@ -147,6 +157,8 @@ jobs:
                     [.[].runs[].results[]]
                     | unique_by([
                         .ruleId,
+                        (.properties.tool // ""),
+                        (.properties.version // ""),
                         (.locations[0].physicalLocation.artifactLocation.uri // ""),
                         (.locations[0].physicalLocation.region.startLine // 0)
                       ])
@@ -167,6 +179,14 @@ jobs:
                      + ":" + ((.locations[0].physicalLocation.region.startLine // 0) | tostring)),
                    (.message.text | gsub("[|\n]"; " "))]
                 | "| " + join(" | ") + " |"' mise-audit.sarif
+            fi
+            # Tools mise could not check appear only as notifications.
+            if [ "$(jq '.runs[0].invocations[0].toolExecutionNotifications | length' mise-audit.sarif)" -gt 0 ]; then
+              echo
+              echo "### Notices"
+              echo
+              jq -r '.runs[0].invocations[0].toolExecutionNotifications[]
+                | "- " + (.message.text | gsub("\n"; " "))' mise-audit.sarif
             fi
           } >>"$GITHUB_STEP_SUMMARY"
 
