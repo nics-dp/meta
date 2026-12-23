@@ -77,9 +77,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Nothing is installed and the config's env is not exported: the audit
-      # reads versions from the config, and an env the caller's app needs must
-      # not stop the step before the audit runs.
+      # Nothing is installed, and the config's env is not exported to later
+      # steps: the audit step reads versions from the config itself. A config
+      # whose env cannot resolve (a required variable with no value, a failing
+      # `_.source` script) still fails this step, because the action runs
+      # `mise ls` before it reads `env`; `mise audit` refuses that config too.
       # `mise audit --format sarif` needs mise 2026.12.13 or later.
       - name: Install mise
         uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
