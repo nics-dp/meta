@@ -42,6 +42,8 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_READ_APP_PRIVATE_KEY }}
+          # Org-wide: the scan reads every nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
           permission-contents: read
 

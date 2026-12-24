@@ -5,8 +5,10 @@
 #                 (GOWORK=off, or no go.work in this directory or a parent)
 #   GO_MOD_FLAG   readonly in workspace mode, where the go command rejects
 #                 -mod=vendor and -mod=mod and never reads a module's vendor/;
-#                 else vendor when vendor/ exists; else mod (a non-vendored
-#                 repo fails -mod=vendor with "inconsistent vendoring")
+#                 else vendor when vendor/ sits next to the module's go.mod,
+#                 which may be a parent directory (a monorepo project dir);
+#                 else mod (a non-vendored module fails -mod=vendor with
+#                 "inconsistent vendoring")
 
 GO_WORKSPACE=$(go env GOWORK 2>/dev/null || true)
 if [ "$GO_WORKSPACE" = "off" ]; then
@@ -16,7 +18,8 @@ fi
 # shellcheck disable=SC2034 # consumed by sourcing scripts (lib/go-env, go/install, go/run, go/dev)
 if [ -n "$GO_WORKSPACE" ]; then
   GO_MOD_FLAG="readonly"
-elif [ -d vendor ]; then
+elif _gomod=$(go env GOMOD 2>/dev/null) && [ -n "$_gomod" ] && [ "$_gomod" != /dev/null ] \
+  && [ -d "$(dirname "$_gomod")/vendor" ]; then
   GO_MOD_FLAG="vendor"
 else
   GO_MOD_FLAG="mod"

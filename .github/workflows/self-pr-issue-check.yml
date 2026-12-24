@@ -12,6 +12,10 @@ on:
     # `edited` re-runs the check when `Closes #N` is added to the body
     types: [opened, edited, reopened, synchronize]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions: {}
 
 jobs:

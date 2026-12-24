@@ -1,0 +1,1122 @@
+#!/usr/bin/env bash
+# Sourced helper for the CRAP and mutation atoms (go:, py:, node: crap and
+# mutate). Runs crapper and mutator from the head of their default branch
+# through uvx, so no checkout, venv or pip is left in the consumer repository.
+# Neither project publishes releases and no commit is pinned in this repository:
+# each run resolves the default-branch head once, logs it and installs from it
+# (quality_resolve_heads). mutator imports crapper for function names, so its
+# environment carries crapper at the same resolved commit.
+#
+# Callers declare uv in their own `#MISE tools=` header.
+#
+# An exported CDPATH would make a relative cd here print its target (breaking
+# every $(cd ... && pwd -P)) or land in another tree, and would reach the test
+# commands mutator runs; the atoms that source this file do without it.
+unset CDPATH
+
+QUALITY_PYTHON="3.13"
+
+# crapper imports `download` from tree-sitter-language-pack, and nothing above
+# bounds that package. 2.0.0 has no `download`, so an unconstrained resolution
+# picks it and every run that parses a source file ends in an ImportError.
+# Both environments carry this cap instead; lift it once crapper and mutator
+# import against 2.x.
+QUALITY_TREE_SITTER="tree-sitter-language-pack<2"
+
+# quality_resolve_heads: resolve the head of each tool's default branch once
+# per process, print which commit runs, and export it so every later call
+# (and child process) installs from that same commit. A caller may preset
+# QUALITY_CRAPPER_REV and QUALITY_MUTATOR_REV, for example a workflow that
+# resolves once and hands the same commits to every shard; the tests do, so
+# they never reach the network. A failed lookup is remembered, so later calls
+# fail at once instead of retrying the network for every file. The lookup
+# never prompts and gives up on a stalled transfer.
+QUALITY_HEADS_STATE=""
+quality_resolve_heads() {
+  case "$QUALITY_HEADS_STATE" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  local name url sha source
+  for name in crapper mutator; do
+    url="https://github.com/unclebob/${name}"
+    case "$name" in
+      crapper) sha="${QUALITY_CRAPPER_REV:-}" ;;
+      mutator) sha="${QUALITY_MUTATOR_REV:-}" ;;
+    esac
+    source="preset"
+    if [ -z "$sha" ]; then
+      source="head of ${url}"
+      sha="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+        ls-remote "$url" HEAD)" || sha=""
+      sha="${sha%%[[:space:]]*}"
+    fi
+    if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "quality-tools: cannot resolve a commit for ${name} (${source})" >&2
+      QUALITY_HEADS_STATE="failed"
+      return 1
+    fi
+    echo "quality-tools: ${name} at ${sha} (${source})" >&2
+    case "$name" in
+      crapper) export QUALITY_CRAPPER_REV="$sha" ;;
+      mutator) export QUALITY_MUTATOR_REV="$sha" ;;
+    esac
+  done
+  QUALITY_HEADS_STATE="ok"
+}
+
+quality_crapper() {
+  quality_resolve_heads || return 1
+  uvx --quiet --python "$QUALITY_PYTHON" \
+    --from "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
+    --with "$QUALITY_TREE_SITTER" \
+    crapper "$@"
+}
+
+quality_mutator() {
+  quality_resolve_heads || return 1
+  uvx --quiet --python "$QUALITY_PYTHON" \
+    --with "git+https://github.com/unclebob/crapper@${QUALITY_CRAPPER_REV}" \
+    --with "$QUALITY_TREE_SITTER" \
+    --from "git+https://github.com/unclebob/mutator@${QUALITY_MUTATOR_REV}" \
+    mutator "$@"
+}
+
+# quality_base_ref: the ref a pull request is compared against. Prints
+# origin/<base> on a pull_request event and nothing outside one. A pull
+# request whose checkout lacks that ref is an error, not "not a pull request":
+# treating it as the latter would turn the changed-file gates into a
+# whole-module scan or a silent skip. The caller's checkout must use
+# fetch-depth: 0 (as ci:betterleaks does): mise-task.yml checks out with
+# persist-credentials: false, so a fetch from inside the atom fails on a
+# private repository.
+quality_base_ref() {
+  [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || return 0
+  if [ -z "${GITHUB_BASE_REF:-}" ] \
+     || ! git rev-parse --verify --quiet "origin/${GITHUB_BASE_REF}^{commit}" >/dev/null; then
+    echo "quality: pull request without origin/${GITHUB_BASE_REF:-<base>} in the checkout; check out with fetch-depth: 0" >&2
+    return 1
+  fi
+  printf 'origin/%s\n' "$GITHUB_BASE_REF"
+}
+
+# quality_files <base-ref|""> <pathspec>...: files matching the pathspecs, one
+# per line, relative to the current directory (the module root, which may be a
+# subdirectory of the repository). With a base ref, only files added or
+# modified since the merge base; without, every tracked file. A failing git
+# command fails the function, so a caller that captures the list with $(...)
+# can tell "nothing changed" from "could not tell".
+quality_files() {
+  local base=$1
+  shift
+  if [ -n "$base" ]; then
+    # --no-renames: a renamed and edited file would otherwise be status R and
+    # fall outside --diff-filter=AM; split, its new path is an addition.
+    # core.quotePath=false: git otherwise prints a non-ASCII path quoted with
+    # octal escapes, which is not a file name either tool can open.
+    git -c core.quotePath=false diff --relative --no-renames --name-only --diff-filter=AM "$base...HEAD" -- "$@"
+  else
+    git -c core.quotePath=false ls-files -- "$@"
+  fi
+}
+
+# quality_go_sources / quality_py_sources / quality_node_sources [<base-ref>]:
+# the source files crapper and mutator score for one language (quality_files
+# filtered). Tests, test trees, vendored or installed dependencies and build
+# configuration are not scored: they are what exercises the code, not the code
+# at risk. crapper does not parse Vue single-file components, so node takes
+# .ts/.tsx/.js family files only.
+quality_go_sources() {
+  local files
+  files=$(quality_files "${1:-}" '*.go') || return 1
+  printf '%s\n' "$files" | awk 'NF && !/_test\.go$/ && !/(^|\/)vendor\// && !/^test\// && !/(^|\/)testdata\//'
+}
+quality_py_sources() {
+  local files
+  files=$(quality_files "${1:-}" '*.py') || return 1
+  printf '%s\n' "$files" | awk 'NF && !/(^|\/)(tests?|\.?venv)\// && !/(^|\/)(test_[^\/]*|[^\/]*_test|conftest)\.py$/'
+}
+quality_node_sources() {
+  local files
+  files=$(quality_files "${1:-}" '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts') || return 1
+  printf '%s\n' "$files" | awk 'NF && !/(^|\/)(node_modules|dist|__tests__|tests?)\// && !/\.(test|spec)\.[cm]?[jt]sx?$/ && !/\.d\.[cm]?ts$/ && !/(^|\/)[^\/]*\.config\.[cm]?[jt]s$/'
+}
+
+# quality_shard_parse <atom> [<k/n>]: read an atom's --shard value into
+# QUALITY_SHARD (as given), QUALITY_SHARD_K and QUALITY_SHARD_N. Shards are
+# 0-based, so 0/4 to 3/4 together cover every file once; a CI matrix of n jobs
+# passes one each. An empty value leaves the atom unsharded. Anything but k/n
+# with 0 <= k < n (at most four digits each) is an error, not a silent full run.
+QUALITY_SHARD=""
+QUALITY_SHARD_K=0
+QUALITY_SHARD_N=1
+quality_shard_parse() {
+  local spec=${2:-} re='^([0-9]{1,4})/([0-9]{1,4})$' k n
+  [ -n "$spec" ] || return 0
+  if [[ "$spec" =~ $re ]]; then
+    k=$((10#${BASH_REMATCH[1]}))
+    n=$((10#${BASH_REMATCH[2]}))
+    if [ "$n" -ge 1 ] && [ "$k" -lt "$n" ]; then
+      QUALITY_SHARD=$spec
+      QUALITY_SHARD_K=$k
+      QUALITY_SHARD_N=$n
+      return 0
+    fi
+  fi
+  echo "$1: --shard must be k/n with 0 <= k < n (0-based), got '$spec'" >&2
+  return 1
+}
+
+# quality_shard_files <atom>: under --shard, cut the caller's global `files`
+# array down to this shard's share and say how many it keeps. The list is
+# sorted bytewise first, with a repeated name kept once, so every shard sees
+# the same order whatever order the files were named or listed in and no file
+# lands in two shards. The shard keeps the files whose 0-based position i has
+# i % n == k: a round robin, so the files of one directory spread over the
+# shards instead of landing in one. The caller has already handled an empty
+# list; a shard that keeps none is the caller's to report.
+quality_shard_files() {
+  [ -n "$QUALITY_SHARD" ] || return 0
+  local sorted total list f
+  sorted=$(printf '%s\n' "${files[@]}" | awk 'NF' | LC_ALL=C sort -u) || return 1
+  total=$(printf '%s' "$sorted" | awk 'END { print NR }')
+  list=$(printf '%s\n' "$sorted" \
+    | awk -v k="$QUALITY_SHARD_K" -v n="$QUALITY_SHARD_N" '(NR - 1) % n == k') || return 1
+  files=()
+  while IFS= read -r f; do
+    [ -n "$f" ] && files+=("$f")
+  done <<< "$list"
+  echo "$1: shard $QUALITY_SHARD keeps ${#files[@]} of $total file(s)"
+}
+
+# quality_shard_label: " (shard k/n)" under --shard, else nothing; appended to
+# the job-summary titles so the reports of one matrix tell their shards apart.
+quality_shard_label() {
+  [ -z "$QUALITY_SHARD" ] || printf ' (shard %s)' "$QUALITY_SHARD"
+}
+
+# quality_aside <file>... / quality_restore: crapper merges every report it
+# finds at fixed paths (Go profiles at the module root and under
+# target/coverage; LCOV under target/coverage/ and coverage/, a later file
+# winning for the same source), so a report left by an earlier go:test or
+# vitest run would be read next to the fresh one and skew the scores. The atoms
+# move those files aside for the run and put them back afterwards. A symbolic
+# link is moved and restored as the link itself, dangling or not. A path is
+# relative to the working directory or absolute; each is put back where it was.
+QUALITY_ASIDE_DIR=""
+quality_aside() {
+  local f dest
+  QUALITY_ASIDE_DIR=$(mktemp -d)
+  for f in "$@"; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    case "$f" in
+      /*) dest="$QUALITY_ASIDE_DIR/abs$f" ;;
+      *) dest="$QUALITY_ASIDE_DIR/rel/$f" ;;
+    esac
+    mkdir -p "$(dirname "$dest")"
+    mv "$f" "$dest"
+  done
+}
+quality_restore() {
+  local f
+  [ -n "$QUALITY_ASIDE_DIR" ] || return 0
+  while IFS= read -r f; do
+    f=${f#./}
+    case "$f" in
+      abs/*) mkdir -p "$(dirname "/${f#abs/}")"; mv "$QUALITY_ASIDE_DIR/$f" "/${f#abs/}" ;;
+      rel/*) mkdir -p "$(dirname "${f#rel/}")"; mv "$QUALITY_ASIDE_DIR/$f" "${f#rel/}" ;;
+    esac
+  done < <(cd "$QUALITY_ASIDE_DIR" && find . ! -type d)
+  rm -rf "$QUALITY_ASIDE_DIR"
+  QUALITY_ASIDE_DIR=""
+}
+# quality_go_profiles_aside: set aside the root profile and every nested
+# module's profile, matched by the same globs crapper's _merge_go reads
+# (*/target/coverage/go/coverage.out, one or two levels down) rather than
+# quality_go_nested_modules, so a stale nested profile is set aside even when
+# GO_TEST_NESTED=off leaves that list empty and no nested run overwrites it.
+# dotglob stays on for the same match: crapper's Path.glob reads a dot-prefixed
+# module directory like any other, where bash's default glob would skip it,
+# and a tracked go.mod under one still passes quality_go_nested_modules'
+# git ls-files pathspec.
+# With a module root below which this directory sits (go:mutate's --root), the
+# root's own profiles are set aside too: mutator reads them from that root.
+quality_go_profiles_aside() {
+  local root=${1:-} restore_nullglob restore_dotglob nested
+  # shopt -p prints the option's current state either way but, queried this
+  # way, exits 1 when the option is unset (the default for both here), which
+  # would otherwise trip set -e in every caller before coverage ever runs.
+  restore_nullglob=$(shopt -p nullglob) || true
+  restore_dotglob=$(shopt -p dotglob) || true
+  shopt -s nullglob dotglob
+  nested=(*/target/coverage/go/coverage.out */*/target/coverage/go/coverage.out)
+  eval "$restore_nullglob"
+  eval "$restore_dotglob"
+  if [ -n "$root" ]; then
+    nested+=("$root/coverage.out" "$root/target/coverage/coverage.out" "$root/target/coverage/go/coverage.out")
+  fi
+  quality_aside coverage.out target/coverage/coverage.out ${nested[@]+"${nested[@]}"}
+}
+
+# quality_go_nested_modules: the directories of the Go modules nested inside
+# this one (a tracked go.mod below the module root), one per line, relative to
+# the root. The scored source list (quality_go_sources) takes every tracked .go
+# file, so a nested module's files are scored too, yet the module's own go test
+# never reaches them: `./...` stops at a nested go.mod and -coverpkg cannot name
+# a package of another module. quality_go_coverage runs each nested module's
+# tests so its files are scored on their own coverage, not as uncovered.
+# Excluded like the sources: vendor/, test/ (not scored), testdata/.
+# crapper reads a nested profile at <dir>/target/coverage/go/coverage.out only
+# one or two levels down, so a deeper module is reported and skipped.
+# GO_TEST_NESTED=off turns the nested runs off.
+quality_go_nested_modules() {
+  [ "${GO_TEST_NESTED:-on}" = "off" ] && return 0
+  local f dir
+  while IFS= read -r f; do
+    dir=$(dirname -- "$f")
+    case "$dir" in
+      .|vendor|vendor/*|*/vendor|*/vendor/*|test|test/*|testdata|testdata/*|*/testdata|*/testdata/*) continue ;;
+      */*/*)
+        echo "quality: nested Go module $dir is more than two levels down; crapper does not read its coverage, so it is scored as uncovered" >&2
+        continue ;;
+    esac
+    printf '%s\n' "$dir"
+  done < <(git -c core.quotePath=false ls-files -- 'go.mod' '*/go.mod')
+}
+
+# quality_go_nested_mod <dir>: the -mod value for a nested module's go test.
+# A committed vendor/ (vendor/modules.txt tracked) means vendor; otherwise mod,
+# because an untracked vendor/ left by a local build can be stale and would
+# fail the build as inconsistent vendoring.
+quality_go_nested_mod() {
+  if git ls-files --error-unmatch -- "$1/vendor/modules.txt" >/dev/null 2>&1; then
+    echo vendor
+  else
+    echo mod
+  fi
+}
+
+# quality_go_fold <raw> <out>: fold a -coverpkg profile to one row per block,
+# counts summed (see quality_go_coverage).
+quality_go_fold() {
+  awk 'NR == 1 { print; next }
+       { key = $1 " " $2
+         if (!(key in count)) order[++n] = key
+         count[key] += $3 }
+       END { for (i = 1; i <= n; i++) print order[i], count[order[i]] }' "$1" > "$2"
+}
+# quality_lcov_aside: every LCOV report crapper would read besides the one
+# the atom writes (target/coverage/<language>/lcov.info is rewritten).
+quality_lcov_aside() {
+  local f files=()
+  while IFS= read -r f; do
+    [ -n "$f" ] && files+=("$f")
+  done < <(find target/coverage coverage -name lcov.info -type f 2>/dev/null)
+  quality_aside ${files[@]+"${files[@]}"}
+}
+
+# quality_go_coverage: write the module's coverage profile where crapper and
+# mutator read it (target/coverage/go/coverage.out). The test run is go:test's
+# (GO_TEST_TAGS, GO_TEST_MOD, GO_COVERPKG, GO_TEST_PATHS from lib/go-env), so
+# tests under test/ that cover internal packages through -coverpkg count. With
+# -coverpkg every test package writes a row for every instrumented block, and
+# crapper reads each row as a separate block, so the rows are folded into one
+# per block with the counts summed before either tool reads the profile.
+#
+# Each nested module (quality_go_nested_modules) then runs its own tests,
+# `go test ./...` inside that module with -coverpkg=./... and GO_TEST_TAGS, and
+# writes <dir>/target/coverage/go/coverage.out, which crapper merges and maps
+# to files through that module's go.mod. The nested runs use GOWORK=off (a
+# workspace lists the root's modules, not necessarily the nested one) and the
+# -mod quality_go_nested_mod picks. A failing nested test fails the run, as the
+# root's does.
+quality_go_coverage() {
+  local out=target/coverage/go/coverage.out raw
+  mkdir -p "$(dirname "$out")"
+  raw="$out.raw"
+  local cmd=(go test "-mod=$GO_TEST_MOD" -count=1 -covermode=atomic "-coverprofile=$raw")
+  [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
+  [ -n "${GO_COVERPKG:-}" ] && cmd+=("-coverpkg=$GO_COVERPKG")
+  cmd+=("$GO_TEST_PATHS")
+  "${cmd[@]}"
+  quality_go_fold "$raw" "$out"
+  rm -f "$raw"
+
+  local m mod nraw
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    mod=$(quality_go_nested_mod "$m")
+    nraw="target/coverage/go/coverage.out.raw"
+    mkdir -p "$m/target/coverage/go"
+    echo "quality: coverage for nested module $m"
+    (
+      cd "$m" || exit 1
+      ncmd=(go test "-mod=$mod" -count=1 -covermode=atomic -coverpkg=./... "-coverprofile=$nraw")
+      [ -n "${GO_TEST_TAGS:-}" ] && ncmd+=("-tags=$GO_TEST_TAGS")
+      ncmd+=(./...)
+      GOWORK=off "${ncmd[@]}"
+    )
+    quality_go_fold "$m/$nraw" "$m/target/coverage/go/coverage.out"
+    rm -f "$m/$nraw"
+  done < <(quality_go_nested_modules)
+}
+
+# quality_py_coverage: run py:test's suite (PY_RUNNER, PY_TEST_PATHS from
+# lib/py-env) under coverage.py and write target/coverage/python/lcov.info.
+# coverage must be installed in the environment PY_RUNNER selects (the test
+# dependency group by default); a missing one fails here instead of scoring
+# every function as uncovered. A failing test fails the run, as in go:crap.
+quality_py_coverage() {
+  local dir=target/coverage/python
+  if ! "${PY_RUNNER_ARR[@]}" python -c 'import coverage' >/dev/null 2>&1; then
+    echo "quality: coverage is not importable through PY_RUNNER ($PY_RUNNER); add it to the test dependency group" >&2
+    return 1
+  fi
+  mkdir -p "$dir"
+  rm -f "$dir/.coverage" "$dir/lcov.info"
+  "${PY_RUNNER_ARR[@]}" coverage run "--data-file=$dir/.coverage" -m pytest "$PY_TEST_PATHS"
+  "${PY_RUNNER_ARR[@]}" coverage lcov "--data-file=$dir/.coverage" -o "$dir/lcov.info"
+}
+
+# quality_node_coverage: run node:test's vitest under coverage and write
+# target/coverage/typescript/lcov.info, with the repository's own coverage
+# include/exclude from its vitest config. The provider must be a devDependency;
+# vitest would otherwise prompt to install it. reportOnFailure keeps the report
+# when a test fails: coverage instrumentation slows async tests enough to trip
+# their timeouts, the scores still hold, and Node Test is the gate for test
+# results, so a failing run is a warning here.
+quality_node_coverage() {
+  local dir=target/coverage/typescript provider="" p status=0
+  for p in coverage-v8 coverage-istanbul; do
+    [ -d "node_modules/@vitest/$p" ] && provider=$p
+  done
+  if [ -z "$provider" ]; then
+    echo "quality: no @vitest/coverage-v8 (or coverage-istanbul) in node_modules; add it as a devDependency at the vitest version" >&2
+    return 1
+  fi
+  rm -rf "$dir"
+  bunx vitest run --coverage --coverage.reporter=lcov "--coverage.reportsDirectory=$dir" --coverage.reportOnFailure=true || status=$?
+  if [ ! -s "$dir/lcov.info" ]; then
+    echo "quality: vitest wrote no $dir/lcov.info (exit $status)" >&2
+    return 1
+  fi
+  [ "$status" -eq 0 ] || echo "quality: vitest exited $status; scoring the coverage it wrote (Node Test gates the test results)" >&2
+  return 0
+}
+
+# quality_go_expand_tests <dir> <mod> <pattern>: the package directories
+# matching <pattern> that hold a test file (TestGoFiles or XTestGoFiles),
+# listed from <dir> with GOWORK=off, -mod=<mod> and GO_TEST_TAGS, printed one
+# per line as ./-relative paths. mutator's worker gives the mutated file's
+# own path a real directory and symlinks every sibling, so a dir-walking pattern like ./... silently
+# matches no test files there (go test exits 0 on "no test files", which
+# mutator reads as a survived mutant); a worker still runs a test through an
+# explicit directory argument, because that one path is followed rather than
+# walked. A go list failure returns 1 rather than leaving the pattern for the
+# caller to pass through unexpanded. go list runs from the physical directory
+# (cd -P): it reports .Dir under $PWD, and a working directory reached through
+# a symlink would leave no prefix to strip, naming every package "./.".
+quality_go_expand_tests() {
+  local dir=$1 mod=$2 pattern=$3 base out line rel
+  base=$(cd -P "$dir" && pwd -P) || return 1
+  local cmd=(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' "-mod=$mod")
+  [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
+  cmd+=("$pattern")
+  out=$(cd -P "$dir" && GOWORK=off "${cmd[@]}") || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    rel=${line#"$base"/}
+    [ "$rel" = "$line" ] && rel=.
+    printf './%s\n' "$rel"
+  done <<< "$out"
+}
+
+# quality_go_worker_builds <root> <rel> <mod> <dir>: sets
+# QUALITY_GO_WORKER_BUILDS to 1 when mutator's worker for a file of the package
+# <rel> can build the tests of <dir> (a directory from <root>, "" for <root>
+# itself), else to 0. A worker keeps every directory from <root> down to <rel>
+# as a real directory and fills it with symlinks to the entries of the real
+# one, which breaks a build in two ways:
+#
+#   - //go:embed refuses a symlinked file ("cannot embed irregular file"), so a
+#     package in one of those directories that embeds does not build, and
+#     neither does anything that depends on it. A package elsewhere is reached
+#     through a symlinked directory, where its files are regular, and embeds
+#     without trouble. (go:mutate skips a mutated file whose own package
+#     embeds, for the same reason.)
+#   - entries with the names below are not linked at all, so a package under
+#     one of them is missing. The names are mutator's SKIP_LINK; mutator runs
+#     from the head of its default branch, so a name it adds later is not known
+#     here until this list follows.
+#
+# Both are read from go list's dependency graph of <dir>'s tests under
+# GO_TEST_TAGS, not from the source text: an embed directive in a file the
+# active tags exclude is not part of the build. A dependency's own test files
+# are not built, so only the test embeds of <dir> itself count.
+# Returns 1 when go list fails.
+QUALITY_GO_WORKER_BUILDS=1
+quality_go_worker_builds() {
+  local root=$1 rel=$2 mod=$3 dir=$4 base level name rows row at rest
+  local real=() unlinked=() d
+  QUALITY_GO_WORKER_BUILDS=1
+  base=$(cd -P "$root" && pwd -P) || return 1
+  level=""
+  while :; do
+    real+=("$base${level:+/$level}")
+    for name in .git .hg .svn .idea .venv venv target dist build out coverage \
+                .metrics __pycache__ .pytest_cache .mypy_cache .clj-kondo .gradle \
+                .build .swiftpm DerivedData; do
+      [ -d "$base/${level:+$level/}$name" ] && unlinked+=("$base/${level:+$level/}$name")
+    done
+    [ "$level" = "$rel" ] && break
+    # The next directory of <rel> below <level>.
+    name=${rel#"${level:+$level/}"}
+    level=${level:+$level/}${name%%/*}
+  done
+  # One row per package of the graph: its directory, then whether it embeds
+  # and whether its test files do.
+  local cmd=(go list -deps -test
+    -f '{{.Dir}}{{"\t"}}{{len .EmbedPatterns}}{{"\t"}}{{len .TestEmbedPatterns}}{{len .XTestEmbedPatterns}}'
+    "-mod=$mod")
+  [ -n "${GO_TEST_TAGS:-}" ] && cmd+=("-tags=$GO_TEST_TAGS")
+  cmd+=("./$dir")
+  rows=$(cd -P "$root" && GOWORK=off "${cmd[@]}") || {
+    echo "quality: go list -deps ./$dir failed in $root" >&2
+    return 1
+  }
+  while IFS= read -r row; do
+    at=${row%%$'\t'*}
+    rest=${row#*$'\t'}
+    for d in ${unlinked[@]+"${unlinked[@]}"}; do
+      case "$at" in
+        "$d"|"$d"/*) QUALITY_GO_WORKER_BUILDS=0; return 0 ;;
+      esac
+    done
+    for d in "${real[@]}"; do
+      [ "$at" = "$d" ] || continue
+      # <embeds> TAB <test embeds>: "0" for none in either.
+      if [ "${rest%%$'\t'*}" != 0 ]; then
+        QUALITY_GO_WORKER_BUILDS=0
+        return 0
+      fi
+      if [ "$at" = "$base${dir:+/$dir}" ] && [ "${rest#*$'\t'}" != 00 ]; then
+        QUALITY_GO_WORKER_BUILDS=0
+        return 0
+      fi
+    done
+  done <<< "$rows"
+  return 0
+}
+
+# quality_go_package_tests <root> <rel> <mod>: the test directories that judge
+# a mutant of the package <rel> (its directory from <root>, the module root or
+# a nested module's directory), one per line as ./-relative paths from <root>:
+#
+#   - the package itself, when it holds a test;
+#   - the black-box mirror test/<rel>/..., when that directory exists;
+#   - for a package with tests of its own, every ancestor package that holds a
+#     test, up to and including the package at <root>, whether or not it has a
+#     mirror; and, when test/<rel> does not exist, the nearest existing
+#     test/<ancestor>/... in the mirror's place. A repository may keep the
+#     tests of a package tree at its top only (compiler/compiler_test.go and
+#     test/compiler/ for compiler/repository), and the package's own white-box
+#     tests alone would leave every mutant those tests kill reported as
+#     survived.
+#
+# "Holds a test" is go list's answer under GO_TEST_TAGS, for the package, its
+# ancestors and the mirror alike (quality_go_expand_tests over the whole
+# module), not the presence of a *_test.go file: a directory whose test files
+# the active build tags all exclude is not a package go test can run, and
+# naming it would fail the baseline.
+#
+# An ancestor, and each directory of an ancestor mirror, is taken only when
+# mutator's worker can build it (quality_go_worker_builds); one it cannot build
+# would fail the baseline of a file that passes without it.
+#
+# A package with no test of its own gets no ancestor: with no mirror either it
+# prints nothing, and the caller falls back to GO_TEST_PATHS. test/ itself is
+# never taken as an ancestor mirror. Every line is an explicit directory, so
+# the worker never gets a ...-pattern. Returns 1 when go list fails.
+quality_go_package_tests() {
+  local root=$1 rel=$2 mod=$3 own=0 up mirror="" exact=0 tested t
+  [ "$rel" = . ] && rel=""
+  tested=$(quality_go_expand_tests "$root" "$mod" "./...") || {
+    echo "quality: go list ./... failed in $root" >&2
+    return 1
+  }
+  # quality_go_expand_tests names the package at <root> "./."
+  tested=$'\n'$tested$'\n'
+  case $tested in
+    *$'\n'"./${rel:-.}"$'\n'*)
+      own=1
+      printf './%s\n' "$rel" ;;
+  esac
+  if [ -d "$root/test/$rel" ]; then
+    mirror="test${rel:+/$rel}"
+    exact=1
+  fi
+  if [ "$own" -eq 1 ]; then
+    up=$rel
+    while [ "$up" != "${up%/*}" ]; do
+      up=${up%/*}
+      case $tested in
+        *$'\n'"./$up"$'\n'*)
+          quality_go_worker_builds "$root" "$rel" "$mod" "$up" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] && printf './%s\n' "$up" ;;
+      esac
+      [ -z "$mirror" ] && [ -d "$root/test/$up" ] && mirror="test/$up"
+    done
+    # The loop stops at the top directory of <rel>; the package at <root> is
+    # the last ancestor. It has no test/ mirror to take: that would be test/.
+    if [ -n "$rel" ]; then
+      case $tested in
+        *$'\n'./.$'\n'*)
+          quality_go_worker_builds "$root" "$rel" "$mod" "" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] && printf './\n' ;;
+      esac
+    fi
+  fi
+  [ -n "$mirror" ] || return 0
+  while IFS= read -r t; do
+    case "$t" in
+      "./$mirror"|"./$mirror"/*)
+        # A directory of an ancestor mirror is taken like an ancestor: only
+        # when the worker builds it. The package's own mirror is taken as is.
+        if [ "$exact" -eq 0 ]; then
+          quality_go_worker_builds "$root" "$rel" "$mod" "${t#./}" || return 1
+          [ "$QUALITY_GO_WORKER_BUILDS" -eq 1 ] || continue
+        fi
+        printf '%s\n' "$t" ;;
+    esac
+  done <<< "$tested"
+}
+
+# quality_go_test_command <file>: the test command mutator runs for one Go
+# source file -- the directories quality_go_package_tests selects for its
+# package, else the whole GO_TEST_PATHS suite, so a mutant is never judged by
+# a package that holds no test for it. A file inside a nested module gets the
+# same selection scoped to that module, run from its directory. Every
+# ...-pattern is expanded through quality_go_expand_tests instead of handing
+# mutator's worker a pattern it cannot walk through a symlink; a pattern that
+# expands to many directories makes a longer command line, which is still one
+# argv element under the shell mutator invokes it through (well inside the
+# kernel's ARG_MAX on Linux and macOS for any module this scores).
+quality_go_test_command() {
+  local dir targets=() m rel ncmd t mod expanded selected
+  dir=$(dirname -- "$1")
+  # From the module root go:mutate's file arguments are not normalized, so a
+  # leading ./ (or several)
+  # is stripped before matching: quality_go_nested_modules and the mirrored
+  # test/<dir> check both compare against a git-relative path, which never
+  # carries one.
+  while [ "$dir" != "${dir#./}" ]; do
+    dir=${dir#./}
+  done
+  # A file in a nested module is judged by that module's own tests, run from
+  # its directory: from the root, `go test ./<dir>` fails to build ("main module
+  # does not contain package"), and mutator counts a failing run as a killed
+  # mutant, so every mutant would pass as killed. The list is reverse-sorted so
+  # a child module (e.g. a/x) is tried, and matches, before its ancestor (a):
+  # with both go.mod tracked, a file under a/x must never run as part of a's
+  # module. Inside the matched module the target follows the same selection as
+  # the root (quality_go_package_tests), else the whole module's test
+  # directories.
+  while IFS= read -r m; do
+    case "$dir/" in
+      "$m"/*)
+        rel=${dir#"$m"}
+        rel=${rel#/}
+        mod=$(quality_go_nested_mod "$m")
+        ncmd="cd $(printf '%q' "$m") && GOWORK=off go test $(printf '%q' "-mod=$mod") -count=1"
+        [ -n "${GO_TEST_TAGS:-}" ] && ncmd="$ncmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
+        selected=$(quality_go_package_tests "$m" "$rel" "$mod") || return 1
+        while IFS= read -r t; do
+          [ -n "$t" ] && targets+=("$t")
+        done <<< "$selected"
+        if [ "${#targets[@]}" -eq 0 ]; then
+          expanded=$(quality_go_expand_tests "$m" "$mod" "./...") || {
+            echo "quality: go list ./... failed in nested module $m" >&2
+            return 1
+          }
+          while IFS= read -r t; do
+            [ -n "$t" ] && targets+=("$t")
+          done <<< "$expanded"
+          [ "${#targets[@]}" -eq 0 ] && targets=("./...")
+        fi
+        for t in "${targets[@]}"; do
+          ncmd="$ncmd $(printf '%q' "$t")"
+        done
+        printf '%s\n' "$ncmd"
+        return 0 ;;
+    esac
+  done < <(quality_go_nested_modules | sort -r)
+  selected=$(quality_go_package_tests . "$dir" "$GO_TEST_MOD") || return 1
+  while IFS= read -r t; do
+    [ -n "$t" ] && targets+=("$t")
+  done <<< "$selected"
+  if [ "${#targets[@]}" -eq 0 ]; then
+    # Each word of GO_TEST_PATHS may be a plain path or a ...-pattern; only a
+    # pattern needs expanding.
+    local w words=()
+    read -ra words <<< "$GO_TEST_PATHS"
+    for w in "${words[@]}"; do
+      case "$w" in
+        *...*)
+          expanded=$(quality_go_expand_tests . "$GO_TEST_MOD" "$w") || {
+            echo "quality: go list $w failed" >&2
+            return 1
+          }
+          while IFS= read -r t; do
+            [ -n "$t" ] && targets+=("$t")
+          done <<< "$expanded"
+          ;;
+        *) targets+=("$w") ;;
+      esac
+    done
+    [ "${#targets[@]}" -eq 0 ] && targets=("$GO_TEST_PATHS")
+  fi
+  # mutator hands this string to a shell, so every word is shell-quoted: a
+  # space-separated GO_TEST_TAGS must stay one -tags argument.
+  local test_cmd
+  test_cmd="go test $(printf '%q' "-mod=$GO_TEST_MOD") -count=1"
+  [ -n "${GO_TEST_TAGS:-}" ] && test_cmd="$test_cmd $(printf '%q' "-tags=$GO_TEST_TAGS")"
+  for t in "${targets[@]}"; do
+    test_cmd="$test_cmd $(printf '%q' "$t")"
+  done
+  printf '%s\n' "$test_cmd"
+}
+
+# quality_py_interpreter: the absolute interpreter PY_RUNNER runs tests with.
+# A mutator worker does not link .venv, so the mutant command names this path
+# instead of going through PY_RUNNER, which would build a fresh environment in
+# every worker; mutator puts the worker's sources first on PYTHONPATH.
+quality_py_interpreter() {
+  "${PY_RUNNER_ARR[@]}" python -c 'import sys; print(sys.executable)'
+}
+
+# quality_py_test_command <file> <interpreter>: the test command mutator runs
+# for one Python source file -- the pytest test files (test_*.py, *_test.py)
+# under PY_TEST_PATHS whose imports reach it, else the whole suite. Reach is
+# the transitive closure of project imports read with the ast module (every
+# import form, relative imports, a test directory's conftest.py), so a test
+# that exercises the file through another module still judges its mutants; a
+# test file that does not parse is kept. Only collected test files are named:
+# a helper or benchmark module named on the command line would run even though
+# pytest never collects it.
+read -r -d '' QUALITY_PY_RELATED <<'PY' || true
+import ast, os, sys
+
+target = os.path.normpath(sys.argv[1])
+test_paths = sys.argv[2]
+
+
+def module_of(path):
+    parts = os.path.normpath(path)[:-3].split(os.sep)
+    if parts[0] == "src":
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return parts
+
+
+def file_of(name, here):
+    rel = name.replace(".", os.sep)
+    for base in ("", "src", here):
+        for cand in (os.path.join(base, rel + ".py"), os.path.join(base, rel, "__init__.py")):
+            if os.path.isfile(cand):
+                return os.path.normpath(cand)
+    return None
+
+
+def reached(path, cache):
+    if path in cache:
+        return cache[path]
+    try:
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read(), path)
+    except (OSError, SyntaxError, ValueError):
+        cache[path] = None
+        return None
+    here = os.path.dirname(path)
+    package = module_of(path)
+    if not path.endswith("__init__.py"):
+        package = package[:-1]
+    names = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package[: len(package) - (node.level - 1)]
+                base = ".".join(parent + ([node.module] if node.module else []))
+            names.append(base)
+            names += [(base + "." if base else "") + alias.name for alias in node.names]
+    found = set()
+    for name in names:
+        parts = name.split(".")
+        for i in range(1, len(parts) + 1):
+            hit = file_of(".".join(parts[:i]), here)
+            if hit:
+                found.add(hit)
+    cache[path] = found
+    return found
+
+
+def conftests(path):
+    found, directory = [], os.path.dirname(path)
+    while True:
+        candidate = os.path.join(directory, "conftest.py")
+        if os.path.isfile(candidate):
+            found.append(os.path.normpath(candidate))
+        parent = os.path.dirname(directory)
+        if directory in ("", ".") or parent == directory:
+            return found
+        directory = parent
+
+
+def tests():
+    if os.path.isfile(test_paths):
+        yield os.path.normpath(test_paths)
+        return
+    for directory, dirs, files in os.walk(test_paths):
+        dirs[:] = sorted(d for d in dirs if d not in (".venv", "venv", "__pycache__", "node_modules"))
+        for name in sorted(files):
+            if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+                yield os.path.normpath(os.path.join(directory, name))
+
+
+cache = {}
+for test in tests():
+    seen, todo = set(), [test] + conftests(test)
+    hit = False
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        imports = reached(path, cache)
+        if imports is None and path == test:
+            hit = True
+            break
+        if path == target or (imports and target in imports):
+            hit = True
+            break
+        todo.extend(imports or ())
+    if hit:
+        print(test)
+PY
+quality_py_test_command() {
+  local t targets=()
+  while IFS= read -r t; do
+    [ -n "$t" ] && targets+=("$t")
+  done < <("$2" -I -c "$QUALITY_PY_RELATED" "$1" "$PY_TEST_PATHS")
+  [ "${#targets[@]}" -eq 0 ] && targets=("$PY_TEST_PATHS")
+  local test_cmd
+  test_cmd="$(printf '%q' "$2") -m pytest -q -p no:cacheprovider"
+  for t in "${targets[@]}"; do
+    test_cmd="$test_cmd $(printf '%q' "$t")"
+  done
+  printf '%s\n' "$test_cmd"
+}
+
+# quality_node_test_command <file>: the test command mutator runs for one
+# TypeScript/JavaScript source file -- the vitest tests whose import graph
+# reaches it. A file no test reaches has no covered site, so mutator runs no
+# mutant for it; --passWithNoTests keeps its baseline from failing.
+quality_node_test_command() {
+  printf 'bunx vitest related --run --passWithNoTests %q\n' "$1"
+}
+
+# quality_crap_score <atom> <threshold> <scope> <file>...: score the files
+# against the coverage already written, print the report and add it to the job
+# summary. Returns crapper's status, or 0 for a threshold breach (status 2)
+# under --report-only.
+quality_crap_score() {
+  local atom=$1 threshold=$2 scope=$3 report status=0
+  shift 3
+  report=$(mktemp)
+  quality_crapper --use-existing-coverage --threshold "$threshold" "$@" > "$report" || status=$?
+  cat "$report"
+  quality_summary "CRAP (threshold $threshold$scope)$(quality_shard_label)" "$report"
+  rm -f "$report"
+  if [ "$status" -eq 2 ] && [ "${usage_report_only:-false}" = "true" ]; then
+    echo "$atom: worst score above $threshold (report only)"
+    return 0
+  fi
+  return "$status"
+}
+
+# quality_mutate_waive <source> <log>: the verdict lib/mutate-waive.py prints
+# for mutator's site log of one file, given the `mutate:equivalent` waivers
+# written in <source> (the script's docstring has the marker and the verdict
+# lines). The script reads the file's comments from its tree-sitter grammar,
+# so it runs through uvx with the Python and the tree-sitter package crapper
+# and mutator are given (QUALITY_PYTHON, QUALITY_TREE_SITTER), in an
+# environment of its own. A source with
+# no marker text has no waiver and every SURVIVED line stands, so it is
+# answered here without starting that environment. Returns the script's
+# status: 0 or 1 with a verdict, 2 when the file could not be parsed.
+quality_mutate_waive() {
+  local lib
+  if ! grep -q -- 'mutate:equivalent' "$1"; then
+    if grep '^SURVIVED' "$2"; then return 1; fi
+    return 0
+  fi
+  lib=$(dirname "${BASH_SOURCE[0]}")
+  uvx --quiet --python "$QUALITY_PYTHON" --with "$QUALITY_TREE_SITTER" \
+    python "$lib/mutate-waive.py" "$1" "$2"
+}
+
+# quality_has_line <text> <prefix>: whether a line of <text> starts with
+# <prefix>. A match in the shell, not `printf ... | grep -q`: grep -q leaves at
+# its first match, a text larger than the pipe buffer then kills the printf
+# with SIGPIPE, and under the atoms' pipefail the pipeline reads as no match.
+quality_has_line() {
+  case $'\n'"$1" in
+    *$'\n'"$2"*) return 0 ;;
+  esac
+  return 1
+}
+
+# quality_memory_cap_setup <atom>: cap the memory of every test run mutator
+# starts, so a mutant whose tests allocate without bound is OOM-killed (and
+# counted killed) instead of exhausting the runner, which takes the whole job
+# down with it. Each run gets a cgroup v2 child of its own under a parent
+# created here (lib/memory-cap, which quality_memory_cap_wrap puts in front of
+# the test command), so the cap holds per run: mutator runs one mutant per
+# core at once, plus the baseline before them. Lowering mutator's worker
+# count bounds nothing: one runaway run fills the machine alone.
+#
+# QUALITY_MUTATE_MEMORY_MAX is the cap per run, in cgroup syntax (bytes or a
+# K, M or G suffix), or `off`. The default 3G keeps the runs of a 2-core,
+# 7 GB GitHub-hosted runner (the standard private-repository size) at 6 GB
+# together, below the machine's memory, with the rest for the runner and
+# mutator; larger hosted runners carry more memory per core. A package whose
+# normal tests need more than the cap fails its baseline (mutator exit 2) and
+# fails the atom, rather than having its mutants judged killed.
+#
+# The cap needs cgroup v2 with the memory controller at
+# QUALITY_MUTATE_CGROUP_ROOT (default /sys/fs/cgroup) and root for the cgroup
+# writes: running as root, or passwordless sudo as on GitHub-hosted runners.
+# Without them (macOS, cgroup v1, no sudo) the runs go uncapped, as they would
+# with `off`, after one notice; a missing cap never fails the atom. The test
+# command itself never runs as root and keeps its environment.
+QUALITY_MEMORY_CAP=""
+QUALITY_MEMORY_CAP_PARENT=""
+QUALITY_MEMORY_CAP_NOTICE=""
+quality_memory_cap_setup() {
+  local atom=$1 max=${QUALITY_MUTATE_MEMORY_MAX:-3G}
+  local root=${QUALITY_MUTATE_CGROUP_ROOT:-/sys/fs/cgroup} lib parent why as_root=()
+  if [ "$max" = off ]; then
+    echo "$atom: QUALITY_MUTATE_MEMORY_MAX=off; test runs have no memory cap"
+    return 0
+  fi
+  if ! [[ "$max" =~ ^[1-9][0-9]*[KMG]?$ ]]; then
+    echo "$atom: QUALITY_MUTATE_MEMORY_MAX=$max is neither a size such as 4G nor off" >&2
+    return 2
+  fi
+  if ! grep -qw memory "$root/cgroup.subtree_control" 2> /dev/null; then
+    echo "$atom: notice: no cgroup v2 memory controller at $root; test runs have no memory cap"
+    return 0
+  fi
+  [ "$EUID" -eq 0 ] || as_root=(sudo -n)
+  lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+  parent=$root/quality-mutate-$$
+  QUALITY_MEMORY_CAP_NOTICE=$(mktemp)
+  # shellcheck disable=SC2016 # expanded by the root shell, from its arguments
+  if ${as_root[@]+"${as_root[@]}"} sh -c \
+       'mkdir "$1" && echo +memory > "$1/cgroup.subtree_control"' sh "$parent" \
+       2> "$QUALITY_MEMORY_CAP_NOTICE"; then
+    QUALITY_MEMORY_CAP_PARENT=$parent
+    # One capped run proves the per-run cgroup writes work before mutator
+    # depends on them.
+    if bash "$lib/memory-cap" "$parent" "$max" "$QUALITY_MEMORY_CAP_NOTICE" true \
+       && [ ! -s "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+      QUALITY_MEMORY_CAP="bash $(printf '%q' "$lib/memory-cap") $(printf '%q' "$parent")"
+      QUALITY_MEMORY_CAP="$QUALITY_MEMORY_CAP $(printf '%q' "$max") $(printf '%q' "$QUALITY_MEMORY_CAP_NOTICE")"
+      echo "$atom: each test run is capped at $max of memory (cgroup $parent)"
+      return 0
+    fi
+  fi
+  why=$(head -n 1 "$QUALITY_MEMORY_CAP_NOTICE")
+  echo "$atom: notice: cannot create a cgroup under $root${why:+ ($why)}; test runs have no memory cap"
+  : > "$QUALITY_MEMORY_CAP_NOTICE"
+  quality_memory_cap_teardown "$atom"
+}
+
+# quality_memory_cap_wrap <command>: <command> as quality_memory_cap_setup
+# left it to run, behind lib/memory-cap or unchanged when there is no cap.
+quality_memory_cap_wrap() {
+  if [ -n "$QUALITY_MEMORY_CAP" ]; then
+    printf '%s %s\n' "$QUALITY_MEMORY_CAP" "$(printf '%q' "$1")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# quality_memory_cap_teardown <atom>: kill what a test run left in the
+# cgroups, remove them, and report the runs that went uncapped. For the
+# atom's EXIT trap; it never changes the exit status.
+quality_memory_cap_teardown() {
+  local as_root=()
+  [ "$EUID" -eq 0 ] || as_root=(sudo -n)
+  if [ -n "$QUALITY_MEMORY_CAP_PARENT" ]; then
+    # shellcheck disable=SC2016 # expanded by the root shell, from its arguments
+    ${as_root[@]+"${as_root[@]}"} sh -c '
+      n=1
+      [ ! -e "$1/cgroup.kill" ] || { echo 1 > "$1/cgroup.kill"; n=5; }
+      while :; do
+        for d in "$1"/run-*/; do [ ! -d "$d" ] || rmdir "$d"; done
+        rmdir "$1" && exit 0
+        n=$((n - 1))
+        [ "$n" -gt 0 ] || exit 1
+        sleep 1
+      done' sh "$QUALITY_MEMORY_CAP_PARENT" 2> /dev/null \
+      || echo "$1: notice: could not remove cgroup $QUALITY_MEMORY_CAP_PARENT" >&2
+    QUALITY_MEMORY_CAP_PARENT=""
+  fi
+  QUALITY_MEMORY_CAP=""
+  if [ -n "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+    if [ -s "$QUALITY_MEMORY_CAP_NOTICE" ]; then
+      echo "$1: notice: some test runs had no memory cap:" >&2
+      head -n 5 "$QUALITY_MEMORY_CAP_NOTICE" >&2
+    fi
+    rm -f "$QUALITY_MEMORY_CAP_NOTICE"
+    QUALITY_MEMORY_CAP_NOTICE=""
+  fi
+}
+
+# quality_mutate_file <file> <test-command> <report> [<root> <path>]: run
+# mutator on one file against the coverage already written, print its output,
+# pass its site log through quality_mutate_waive and append that verdict and
+# the Total line to <report>. With <root>, mutator runs with --root <root> on
+# <path>, the file's path from that root (go:mutate below a monorepo's module
+# root). The file's status is the verdict's, not mutator's own exit 3, which
+# counts a waived survivor: 3 when a survivor is left unwaived, else 0, and
+# QUALITY_MUTATE_WAIVER records a stale or malformed waiver. The verdict has to
+# account for every SURVIVED line of the log: mutator runs from the head of
+# its default branch, and a site line the verdict cannot read must fail the
+# file, not pass it as waived, with an UNREADABLE line in <report> that says
+# so. A waiver pass that did not return a verdict
+# fails the atom the same way: it could not parse the source (exit 2 or more),
+# or its status and its output disagree -- 1 with no SURVIVED, STALE or
+# MALFORMED line, as when uvx fails before the script runs, or 0 with one. A run that judged no mutant (a failing
+# baseline, exit 2, or any other exit) keeps mutator's status and reads no
+# waiver. QUALITY_MUTATE_WORST keeps the highest status for
+# quality_mutate_exit.
+#
+# --mutate-all: mutator otherwise keeps a killed result for a function whose
+# text has not changed, which stays killed even after its tests are weakened.
+QUALITY_MUTATE_WORST=0
+QUALITY_MUTATE_WAIVER=0
+quality_mutate_file() {
+  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0 verdict=""
+  local logged judged waive=0 failing=0 unreadable=""
+  local args=(--mutate-all --use-existing-coverage)
+  [ -n "$root" ] && args+=(--root "$root")
+  one=$(mktemp)
+  echo "==> $file ($test_cmd)"
+  quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
+  cat "$one"
+  if [ "$code" -eq 0 ] || [ "$code" -eq 3 ]; then
+    verdict=$(quality_mutate_waive "$file" "$one") || waive=$?
+    logged=$(grep -c '^SURVIVED' "$one" || true)
+    judged=$(printf '%s\n' "$verdict" | grep -cE '^(SURVIVED|WAIVED)' || true)
+    if quality_has_line "$verdict" SURVIVED || quality_has_line "$verdict" STALE \
+       || quality_has_line "$verdict" MALFORMED; then
+      failing=1
+    fi
+    if [ "$waive" -gt 1 ] || [ "$waive" -ne "$failing" ]; then
+      unreadable="the waiver pass failed (exit $waive)"
+      QUALITY_MUTATE_WAIVER=1
+    elif [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
+      unreadable="mutator reported a surviving mutant the waiver pass could not read"
+      code=3
+    elif quality_has_line "$verdict" SURVIVED; then
+      code=3
+    else
+      code=0
+    fi
+    if [ -n "$unreadable" ]; then
+      echo "quality: $file: $unreadable; no waiver applied" >&2
+      verdict=$(grep '^SURVIVED' "$one" || true)
+      # The report is all the job summary shows: it says why the file failed.
+      verdict="${verdict:+$verdict
+}UNREADABLE $file: $unreadable; no waiver applied"
+    fi
+    if quality_has_line "$verdict" STALE || quality_has_line "$verdict" MALFORMED; then
+      QUALITY_MUTATE_WAIVER=1
+    fi
+    # The SURVIVED lines are already in mutator's output above.
+    printf '%s\n' "$verdict" | grep -vE '^(SURVIVED|$)' || true
+    # A NOTICE does not fail, and a log line is easy to miss: a waiver on a
+    # mutant the tests kill today waives it the day they stop killing it.
+    # Under GitHub Actions each one is also a warning on the run.
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      printf '%s\n' "$verdict" | sed -n 's/^NOTICE  *\(.*\)$/::warning title=mutate:equivalent waiver on a killed mutant::\1/p'
+    fi
+  fi
+  {
+    echo "== $file (exit $code)"
+    [ -n "$verdict" ] && printf '%s\n' "$verdict"
+    grep -E '^Total' "$one" || true
+  } >> "$report"
+  rm -f "$one"
+  [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
+  return 0
+}
+
+# quality_mutate_exit <atom>: the atom's exit status from QUALITY_MUTATE_WORST
+# and QUALITY_MUTATE_WAIVER. An unwaived surviving mutant (3), a failing
+# baseline (2) or a stale or malformed waiver fails.
+quality_mutate_exit() {
+  local failed=0
+  if [ "$QUALITY_MUTATE_WAIVER" -ne 0 ]; then
+    echo "$1: stale, malformed or unreadable mutate:equivalent waiver (see STALE, MALFORMED and UNREADABLE lines)" >&2
+    failed=1
+  fi
+  case "$QUALITY_MUTATE_WORST" in
+    0) return "$failed" ;;
+    3) echo "$1: surviving mutants (see SURVIVED lines)" >&2 ;;
+    2) echo "$1: baseline tests failed before any mutant ran" >&2 ;;
+    *) echo "$1: mutator exited $QUALITY_MUTATE_WORST" >&2 ;;
+  esac
+  return 1
+}
+
+# quality_lock / quality_unlock: the crap and mutate atoms share the fixed
+# paths crapper and mutator read (target/coverage/<language>/, the reports set
+# aside), so two runs in one working tree serialize the whole
+# aside-coverage-score-restore sequence. mkdir is the lock because macOS has no
+# flock; a lock older than the timeout is reported, not broken.
+QUALITY_LOCK_DIR=""
+quality_lock() {
+  local dir=target/coverage/.quality-lock waited=0
+  mkdir -p target/coverage
+  until mkdir "$dir" 2>/dev/null; do
+    if [ "$waited" -ge 1800 ]; then
+      echo "quality: $dir held for 30 minutes; remove it if no other run is active" >&2
+      return 1
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  QUALITY_LOCK_DIR=$dir
+}
+quality_unlock() {
+  [ -n "$QUALITY_LOCK_DIR" ] || return 0
+  rmdir "$QUALITY_LOCK_DIR" 2>/dev/null || true
+  QUALITY_LOCK_DIR=""
+}
+
+# quality_summary <title> <file>: append a fenced report to the job summary
+# when running under GitHub Actions.
+quality_summary() {
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  {
+    printf '### %s\n\n```text\n' "$1"
+    cat "$2"
+    printf '```\n\n'
+  } >> "$GITHUB_STEP_SUMMARY"
+}

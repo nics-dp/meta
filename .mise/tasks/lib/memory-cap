@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# memory-cap <parent> <max> <notice> <command>: run <command> with /bin/sh -c,
+# as mutator runs a --test-command string, inside a cgroup v2 child of
+# <parent> whose memory.max is <max>. lib/quality-tools
+# (quality_memory_cap_setup) creates <parent> and prefixes each test command
+# with this script, so every test run mutator starts, the baseline and each
+# concurrent worker's mutant alike, gets a cap of its own.
+#
+# Only the cgroup writes run as root (sudo -n when not root): the command runs
+# in this process's own subshell, moved into the cgroup before it execs
+# /bin/sh, so it keeps the caller's user, environment, working directory and
+# process group (mutator's timeout kills that group). Swap is held at 0 where
+# the kernel accounts it, so a run that outgrows the cap is OOM-killed at once
+# instead of paging, and memory.oom.group kills the go command and its test
+# binary together. mutator counts the failing run as a killed mutant.
+#
+# A run that cannot be placed in its cgroup still runs, uncapped, and says so
+# in <notice> for the atom to report: a failed cgroup write must never fail
+# the run, or mutator would count every mutant as killed.
+set -u
+parent=$1 max=$2 notice=$3 cmd=$4
+# A run mutator's timeout killed leaves its cgroup behind, empty; mkdir -p
+# reuses it should the pid come round again, and the atom removes the rest.
+cg=$parent/run-$$
+as_root=()
+[ "$EUID" -eq 0 ] || as_root=(sudo -n)
+
+# The subshell's stderr is this script's (fd 3), while bash's own report of a
+# subshell killed by a signal, which would print the subshell's source, goes
+# to /dev/null; the OOM line below says what happened instead.
+{
+  (
+    # The subshell's own pid: BASHPID, or its child's PPID under bash 3.2.
+    pid=${BASHPID:-$(sh -c 'echo "$PPID"')}
+    # shellcheck disable=SC2016 # expanded by the root shell, from its arguments
+    if ! ${as_root[@]+"${as_root[@]}"} sh -c '
+        mkdir -p "$1" &&
+        echo "$2" > "$1/memory.max" &&
+        { [ ! -e "$1/memory.swap.max" ] || echo 0 > "$1/memory.swap.max"; } &&
+        echo 1 > "$1/memory.oom.group" &&
+        echo "$3" > "$1/cgroup.procs"' sh "$cg" "$max" "$pid" 2>> "$notice"; then
+      echo "memory-cap: a test run could not join $cg and ran without a memory cap" >> "$notice"
+    fi
+    exec /bin/sh -c "$cmd"
+  ) 2>&3 3>&-
+} 3>&2 2> /dev/null
+status=$?
+if [ "$status" -gt 128 ] && grep -qs '^oom_kill [1-9]' "$cg/memory.events"; then
+  echo "memory-cap: the test run went over memory.max=$max and was OOM-killed" >&2
+fi
+${as_root[@]+"${as_root[@]}"} rmdir "$cg" 2> /dev/null || true
+exit "$status"

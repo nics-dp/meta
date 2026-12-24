@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#MISE description="Mutation testing (mutator) for the TypeScript/JavaScript files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
+#MISE hide=true
+#MISE raw=true
+#MISE depends=["node:install"]
+#MISE tools={bun="1.4.3","aqua:astral-sh/uv"="0.13.1"}
+#USAGE arg "[files]" var=#true var_min=0 help="Source files to mutate (default: the pull request's added or modified files)"
+#USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
+
+# Each mutant is judged by the vitest tests whose import graph reaches its file
+# (lib/quality-tools quality_node_test_command), with coverage from node:test's
+# vitest run so uncovered lines are reported, not mutated. A surviving mutant
+# (mutator exit 3) or a failing baseline (exit 2) fails the atom, except a
+# survivor waived on its own line by a `mutate:equivalent` comment; a stale or
+# malformed waiver fails it too (lib/mutate-waive.py). Outside a pull request,
+# with no files named, there is nothing to mutate: a whole-package run is too
+# slow for CI and is run by hand. crapper, which names the functions, does not
+# parse .vue files, so they are not mutated.
+#
+# --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
+# (lib/quality-tools quality_shard_files), so n jobs split one run's files.
+# Each shard still runs the whole suite under coverage, because any test may
+# cover any file; its summary and exit status cover its own files, and a shard
+# left with no file passes.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# shellcheck disable=SC2154
+quality_shard_parse node:mutate "${usage_shard:-}" || exit 2
+
+files=()
+# shellcheck disable=SC2154
+if [ -n "${usage_files:-}" ]; then
+  # shellcheck disable=SC2206
+  files=($usage_files)
+else
+  base=$(quality_base_ref) || exit 2
+  if [ -z "$base" ]; then
+    echo "node:mutate: not a pull request and no files given; nothing to mutate"
+    exit 0
+  fi
+  list=$(quality_node_sources "$base") || { echo "node:mutate: could not list sources changed since $base" >&2; exit 2; }
+  while IFS= read -r f; do
+    [ -n "$f" ] && files+=("$f")
+  done <<< "$list"
+fi
+
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "node:mutate: no TypeScript/JavaScript source files to mutate"
+  exit 0
+fi
+
+quality_shard_files node:mutate || exit 2
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "node:mutate: shard $QUALITY_SHARD has no TypeScript/JavaScript source file to mutate"
+  exit 0
+fi
+
+report=$(mktemp)
+trap 'rm -f "$report"; quality_restore; quality_unlock' EXIT
+quality_lock
+quality_lcov_aside
+quality_node_coverage
+
+for f in "${files[@]}"; do
+  quality_mutate_file "$f" "$(quality_node_test_command "$f")" "$report"
+done
+
+quality_summary "Mutation testing$(quality_shard_label)" "$report"
+quality_mutate_exit node:mutate

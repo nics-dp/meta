@@ -25,7 +25,25 @@ go tool cover -html="$MERGED_COV" -o "$HTML_REPORT"
 #   1. Strip "<module>/" prefix from each cover line's path.
 #   2. Strip leading "internal/" (services nest components under internal/).
 #   3. The first remaining path segment is the component.
+# Run from a project directory below the module's go.mod (a monorepo), the
+# prefix is the module path plus that directory, so the project's own packages
+# split into components; packages elsewhere in the module (coverpkg can name
+# them) fall back to the module path alone, split by their path below it and
+# are labelled "(module) <component>" so they never merge into a project row.
 MODULE=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
+MODNAME=$MODULE
+if [ -z "$MODULE" ]; then
+    gomod=$(go env GOMOD 2>/dev/null || true)
+    if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
+        modroot=$(cd "$(dirname "$gomod")" && pwd -P)
+        here=$(pwd -P)
+        modname=$(awk '/^module / {print $2; exit}' "$gomod")
+        if [ -n "$modname" ] && [ "$here" != "$modroot" ]; then
+            MODULE="$modname/${here#"$modroot"/}"
+            MODNAME=$modname
+        fi
+    fi
+fi
 
 # Cache func output once to avoid repeated parsing
 FUNC_OUTPUT=$(go tool cover -func="$MERGED_COV")
@@ -33,23 +51,27 @@ FUNC_NO_TOTAL=$(echo "$FUNC_OUTPUT" | grep -v "total:")
 TOTAL_COV=$(echo "$FUNC_OUTPUT" | grep "total:" | awk '{print $NF}')
 
 # Generate component coverage data (TSV: component\tavg_coverage)
-COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" '
+COMP_DATA=$(echo "$FUNC_NO_TOTAL" | awk -v module="$MODULE" -v modname="$MODNAME" '
 {
     coverage_str = $NF
     gsub(/%/, "", coverage_str)
     coverage = coverage_str + 0
 
     path = $1
+    label = ""
     # Strip module prefix if present
     if (module != "" && index(path, module "/") == 1) {
         path = substr(path, length(module) + 2)
+    } else if (modname != "" && modname != module && index(path, modname "/") == 1) {
+        path = substr(path, length(modname) + 2)
+        label = "(module) "
     }
     # Strip optional internal/ layer
     sub(/^internal\//, "", path)
 
     split(path, parts, "/")
     if (length(parts) >= 2) {
-        comp = parts[1]
+        comp = label parts[1]
         if (!(comp in seen)) {
             seen[comp] = 1
             order[++comp_count] = comp
@@ -93,8 +115,18 @@ END {
 echo ""
 echo "=== Coverage Summary ==="
 echo "Total: $TOTAL_COV"
+# The name column is at least 16 wide and widens to the longest name, so a
+# "(module) " label does not push its value out of line.
 echo "$COMP_DATA" | awk -F'\t' '{
-    if ($2 == "N/A") printf "  %-16s N/A\n", $1
-    else printf "  %-16s %s%%\n", $1, $2
+    n[NR] = $1; v[NR] = $2
+    if (length($1) > w) w = length($1)
+}
+END {
+    if (w < 16) w = 16
+    name = "  %-" w "s "
+    for (i = 1; i <= NR; i++) {
+        if (v[i] == "N/A") printf name "N/A\n", n[i]
+        else printf name "%s%%\n", n[i], v[i]
+    }
 }'
 echo "========================"

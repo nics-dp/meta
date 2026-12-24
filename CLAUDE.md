@@ -23,26 +23,31 @@ and the polyrepo map before judging blast radius).
 ## Where things are
 
 - `.mise/tasks/<category>/<name>` — one executable bash file per atom under
-  `ci/`, `iac/`, `go/`, `node/`, `py/`, `sbom/`, `gs/`, `dc/`, `doctor/`, `meta/`,
-  `mise/`.
+  `ci/`, `iac/`, `go/`, `node/`, `py/`, `sbom/`, `gs/`, `dc/`, `doctor/`, `imp/`,
+  `meta/`, `mise/`.
   Each is hidden (`#MISE hide=true`); an atom that needs a tool beyond bash
   and the consumer's own toolchain declares it inline in `#MISE tools=`.
   `lib/` holds sourced helpers, not tasks (`ci-isolate`,
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
-  `py-env`).
+  `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
+  `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
+  atoms, and `memory-cap`, the per-run memory cap `go:mutate` puts in front
+  of each test command mutator runs.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
   `codeql-reusable.yml`, `security-sarif.yml`, `dependency-review.yml`,
   `scorecard.yml`, `go-dependency-submission.yml`,
   `node-dependency-submission.yml`, `artifacts-comment.yml`,
-  `pr-issue-check.yml`. Meta's own: `ci.yml`, `codeql.yml`, the `self-*.yml`
-  callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
+  `pr-issue-check.yml`, `mise-audit.yml`. Meta's own: `ci.yml`, `codeql.yml`,
+  the `self-*.yml` callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
   the private `ghcr.io/nics-dp/mise-tools` image from the atoms' tool pins, whose
   `[tools]` `.github/scripts/mise-tools-toml.py` generates), and
   `license-inventory.yml` (weekly org-wide license check of every repository's
   dependency-graph SBOM with `.github/scripts/license-inventory.py`; policy in
-  the `deny_licenses` comment of `dependency-review.yml`).
+  the `deny_licenses` comment of `dependency-review.yml`), and
+  `lib-dead-code.yml` (weekly report of library functions no consumer reaches,
+  with `.github/scripts/lib-dead-code.py`).
   `.github/scripts/github-actions-scanner.sh` is the wrapper `ci.yml`'s scanner
   job execs. Inputs, secrets, outputs and defaults are the `workflow_call`
   declarations at the top of each file.
@@ -73,7 +78,7 @@ and the polyrepo map before judging blast radius).
 `mise tasks` lists the facades; `mise tasks ls --hidden` lists the atoms.
 
 - `mise run all` is the whole validation gate and the entry point
-  `auto-release.yml` runs: `mise:validate`, `iac:actionlint`, `iac:shellcheck`,
+  `auto-release.yml` runs: `mise:validate`, `iac:arbitre`, `iac:shellcheck`,
   `iac:zizmor` and `ci` (`iac:trivy` + `ci:meta-semgrep`), all read-only and in
   parallel. There is no build or test task. The release driver fails when
   `mise run all` leaves the working tree modified, so every step of `all` must
@@ -85,7 +90,7 @@ and the polyrepo map before judging blast radius).
   on HIGH or CRITICAL misconfigurations (`--severity HIGH,CRITICAL`) and on a
   Trivy operational error (bad config, scan or DB failure); lower severities
   are not reported.
-- Single workflow file: `mise exec -- actionlint <file>`; then `mise run all`
+- Single workflow file: `mise run iac:arbitre <file>`; then `mise run all`
   before committing a workflow change.
 - Secret scans are not in `all`: `ci.yml` runs `ci:betterleaks` on every PR and
   `ci:trufflehog` only on PRs whose base is `main` or `release/**`;
@@ -111,7 +116,8 @@ before changing any of these; the mechanism is in the code, the history in
   `templates/facades/`.
 - Atoms and helpers are tracked as stage-0 regular files with mode `100644` or
   `100755`; `iac:shellcheck` enumerates them from the git index and fails
-  closed on anything else (symlink, empty file, unexpected path).
+  closed on anything else (symlink, empty file, unexpected path). Python helpers
+  get the same index checks and are only left out of the ShellCheck input.
   → `.mise/tasks/iac/shellcheck`.
 - The definition checks `mise:validate`, `iac:shellcheck` and `iac:zizmor`
   source `lib/ci-isolate` first: it points `GIT_CONFIG_GLOBAL` at an empty
@@ -136,11 +142,17 @@ before changing any of these; the mechanism is in the code, the history in
   the install in both files.
 - Go atoms take their `-mod` value from `lib/go-workspace`: `readonly` under an
   active `go.work` (the go command rejects `vendor` and `mod` there and never
-  reads a module's `vendor/`), else `vendor` when `vendor/` exists, else `mod`.
+  reads a module's `vendor/`), else `vendor` when the module root (next to
+  `go.mod`, possibly a parent directory) has `vendor/`, else `mod`.
   In workspace mode `go:install` skips `go mod tidy` / `go mod vendor` so its
   dependents still run, and `doctor:go-vendor` checks with `GOWORK=off`.
   → `.mise/tasks/lib/go-workspace`; regression suite
   `python3 .github/tests/test_go_workspace.py`.
+- `lib/go-version` stamps `VERSION` from release tags only (`v<digit>…`): a
+  monorepo keeps the project-prefixed tags (`cli/v*`, `frontend/v*`) of the
+  repositories it absorbed, and `git describe` would pick one whenever it is
+  nearer. → the header of `.mise/tasks/lib/go-version`; regression suite
+  `python3 .github/tests/test_go_version.py`.
 - `go:workspace` writes a `go.work` outside every module's parent chain
   (default `<root>/.go-workspace/go.work`) and refuses an `--out` the go
   command would find by walking up from a joined module; it takes effect only
@@ -148,6 +160,79 @@ before changing any of these; the mechanism is in the code, the history in
   and runs under macOS's bash 3.2 (no associative arrays or `mapfile`).
   → `.mise/tasks/go/workspace`; regression suite
   `python3 .github/tests/test_go_workspace_atom.py`.
+- `lib-dead-code.yml` is a report, never a gate: a library function counts as
+  used when any consumer's production or `-test` build reaches it, so a
+  consumer change alone can move it. It clones repositories rather than reading
+  GitHub source archives, because `.gitattributes` `export-ignore` strips tests
+  and assets the build needs; the deadcode version is read from the
+  `go:dead-code` atom header. → the module docstring of
+  `.github/scripts/lib-dead-code.py`; regression suite
+  `python3 .github/tests/test_lib_dead_code.py`.
+- `go:crap` / `go:mutate`, `py:crap` / `py:mutate` and `node:crap` /
+  `node:mutate` run crapper and mutator through `uvx` from the default branch of
+  each project (`lib/quality-tools`; neither publishes releases, so nothing is
+  pinned). Each reads coverage
+  its own atom writes from the language's test run: Go from go:test's run with
+  the -coverpkg rows folded per block (crapper's default `go test ./...` builds
+  without the test tags, and an unfolded -coverpkg profile undercounts), plus
+  each nested Go module's own `go test ./...` (a tracked go.mod one or two
+  levels down, outside vendor/, test/, testdata/), because its files are scored
+  but the root's run cannot reach them; go:mutate judges those files with the
+  nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
+  go:mutate judges a file with its package's own tests and the mirrored
+  `test/<package>`; a package with tests of its own also gets each ancestor
+  package's tests, mirror or not, and, when it has no mirror, the nearest
+  `test/<ancestor>` in its place, because a repository may keep a package
+  tree's tests at its top only. Whether a directory holds a test is go list's
+  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file, and an
+  ancestor or ancestor-mirror directory mutator's worker cannot build (it
+  embeds, or depends on a package that embeds, on the path from the module
+  root to the mutated package, or it depends on a package under a directory
+  the worker does not link) is left out. Do not
+  narrow this to the package alone: every mutant only those tests kill would
+  be reported as survived.
+  Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
+  crapper would also read are set aside for the run. A missing coverage package
+  fails the atom rather than scoring everything as uncovered. On a pull request
+  they take only the files added or modified since the base ref, which needs a
+  `fetch-depth: 0` checkout. `--shard k/n` (0-based) keeps the files at
+  positions k, k+n... of the sorted list, a repeated name counted once, so a
+  matrix of n jobs splits one run;
+  every shard still runs the whole project's coverage, because any test may
+  cover any file, which is why sharding CRAP saves only the scoring time.
+  A mutation atom fails on a surviving mutant unless the mutated line carries
+  a `mutate:equivalent "<mutation>" <reason>` comment naming that mutation; a
+  waiver no surviving or killed site matches, or one with no mutation or no
+  reason, fails the atom, so the waivers cannot outlive the code they excuse.
+  A waived mutant reported killed is only a notice, because mutator counts a
+  timed-out test run as a kill. Each quoted mutation waives one site: a line
+  with two sites of the same mutation needs it named twice, so a site added
+  later is not covered by an older marker. `lib/mutate-waive.py` takes the
+  comments from the file's tree-sitter grammar, through uvx with the Python
+  and tree-sitter package pins crapper and mutator get; do not match the
+  source text line by line: that reads marker text inside a string or a
+  template literal as a waiver.
+  → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
+  `python3 .github/tests/test_quality_shard.py`,
+  `python3 .github/tests/test_mutate_waivers.py`,
+  `python3 .github/tests/test_go_test_selection.py`.
+- `go:mutate` runs every test run mutator starts (the baseline and each
+  mutant) in a cgroup v2 child of its own capped at `QUALITY_MUTATE_MEMORY_MAX`
+  (`lib/memory-cap`): a mutant whose tests allocate without bound is
+  OOM-killed and counted killed instead of taking the runner down, which a
+  lower `--max-workers` does not prevent. The cap is per run, not per job;
+  only the cgroup writes use root (`sudo -n`), so the test command keeps its
+  user, directory and environment. Where the host cannot cap (macOS, cgroup
+  v1, no passwordless sudo) the runs go uncapped after one notice, never
+  failing the atom. → `quality_memory_cap_setup` in
+  `.mise/tasks/lib/quality-tools`; regression suite
+  `python3 .github/tests/test_mutate_memory_cap.py`.
+- `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
+  consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
+  their own, so a pull request cannot edit the code that judges it. The file
+  matches the imp skill's `scripts/imp_check.py` in `dcf-claude-plugins`;
+  change both together. On a pull request it takes the base ref from
+  `quality_base_ref`. → `.mise/tasks/imp/check`.
 - `meta:bump` is `mise cache clear` + `mise install` and nothing else; it is
   unconditional — pinning a tag instead of `?ref=main` bounds which revision
   the include resolves to, it does not make the task a no-op.
@@ -206,9 +291,11 @@ before changing any of these; the mechanism is in the code, the history in
 - `MISE_MINIMUM_RELEASE_AGE: "0"` stays; `jdx/mise-action` pins an exact mise
   version, not `latest`; `MISE_USE_VERSIONS_HOST` is left at the mise default.
   The version pin is carried in `mise-task.yml`, `auto-release.yml`'s
-  `mise_version` default, `self-release.yml`, `mise-tools-image.yml` and
-  `security-sarif.yml`'s gosec install, and the "synchronized mise pins" custom
-  manager in `renovate.json` bumps them together.
+  `mise_version` default, `self-release.yml`, `mise-tools-image.yml`,
+  `security-sarif.yml`'s gosec install and `mise-audit.yml`, and the
+  "synchronized mise pins" custom manager in `renovate.json` bumps them
+  together. `mise-audit.yml` needs a mise with `mise audit --format sarif`, so
+  its pin may lead the others until that manager's next bump.
   → the `env:` comment on the `run` job.
 - `inputs.task` reaches the shell through an env variable and `read -ra`, never
   an inline `${{ }}` (semgrep run-shell-injection). → the "Run" step comment.
@@ -238,6 +325,15 @@ before changing any of these; the mechanism is in the code, the history in
   drops a `VulnerabilitiesID` finding whose sole vuln is that id; Grype needs no
   filter because `only-fixed: true` already excludes it. Each filter keeps the
   original SARIF on error. → the filter steps naming that id.
+- `mise-audit.yml` is informational: findings go to code scanning
+  (`category: mise-audit`) and the run fails only when the audit cannot run or
+  `directories` is invalid. The per-directory logs are merged into one SARIF
+  run because an audit in a subdirectory also reports its parent configs. Only
+  `[tools]` pins are audited, not task-level tools. The caller's config loads
+  as trusted, so its `exec()` templates run in the audit job: never call it
+  from `pull_request_target`. Only the upload job holds
+  `security-events: write`. → the header comment and the "Audit mise config"
+  step.
 - `scorecard.yml` never publishes to the public OpenSSF API:
   `publish_results: false` is hardcoded and the `publish` input is kept only for
   caller compatibility. The posture-noise filter writes `results.filtered.sarif`
@@ -294,14 +390,21 @@ before changing any of these; the mechanism is in the code, the history in
   consumers copy that file, which is why it is not meta-only); meta's own
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
-  lines and marked workflow inputs, the mise version). Its package rules decide
-  review versus automerge per group; the scanners automerge on a short
-  release-age buffer, the rest stay reviewed. → `renovate.json`,
+  lines and marked workflow inputs, the mise version). The preset keeps every
+  update on the Dependency Dashboard until someone approves it there
+  (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
+  fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
+  the approval off, so they open a PR at once, and the preset's
+  `vulnerabilityAlerts.automerge` merges it once its checks pass. Renovate
+  applies `vulnerabilityAlerts` after every package rule, so that covers a
+  major fix and a repository's `automerge: false` too. No other update
+  automerges. meta's package rules only group dependencies and set release age
+  and schedule. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
 
-- The check names in `ci.yml` (`Actionlint`, `Mise Tasks`, `ShellCheck`,
+- The check names in `ci.yml` (`Arbitre`, `Mise Tasks`, `ShellCheck`,
   `Zizmor Action`, `Grype Path (high, fixed)`,
   `GitHub Actions Scanner (experimental)`, `Secret Scan`, `Deep Secret Scan`)
   are what an org-ruleset required-check policy references; `Zizmor Action`
@@ -346,7 +449,7 @@ before changing any of these; the mechanism is in the code, the history in
 ## Testing and style
 
 - There is no general test task. Validation is `mise run all`; run it (and
-  `mise exec -- actionlint <file>` for a single workflow) before committing.
+  `mise run iac:arbitre <file>` for a single workflow) before committing.
   Regression suites live under `.github/tests/`; a change to the semgrep
   suppression filter in `security-sarif.yml` must run
   `test_semgrep_suppression.py`. → the command in
@@ -354,11 +457,16 @@ before changing any of these; the mechanism is in the code, the history in
 - New atom: `.mise/tasks/<category>/<name>`, first lines `#!/usr/bin/env bash`,
   `#MISE description=…`, `#MISE hide=true`, tools in `#MISE tools={…}` when
   the atom needs any, mode `100755`. Bash only; ShellCheck runs at
-  `--shell=bash --severity=warning`.
+  `--shell=bash --severity=warning`. Atoms run under whatever `bash` the
+  `#!/usr/bin/env bash` shebang resolves to, which on macOS is the system
+  bash 3.2, and ShellCheck does not flag what breaks there: under `set -u`
+  expand a possibly-empty array as `${a[@]+"${a[@]}"}`, and use no bash 4+
+  builtins or expansions (`declare -A`, `mapfile`, `${v,,}`).
 - Workflows: every `uses:` of an external action is SHA-pinned with a version
   comment. Reusable workflows are the deliberate exception: `ci.yml` calls
-  `mise-task.yml` by local path and the `self-*.yml` callers use `@main`, the
-  same mutable ref every consumer uses. Workflow inputs cross into `run:`
+  `mise-task.yml` and `self-mise-audit.yml` calls `mise-audit.yml` by local
+  path, so a pull request that changes the reusable runs its own copy; the
+  other `self-*.yml` callers use `@main`. Workflow inputs cross into `run:`
   through `env:`, not inline expressions. Private job state — the gitconfigs
   that carry App tokens, `security-sarif.yml`'s `GOBIN` and gosec mise root,
   `mise-task.yml`'s job-local Go cache roots — lives under `RUNNER_TEMP` and is
@@ -375,23 +483,24 @@ vendored copy of a consumer here. The consumers below were read from each
 repository's `origin/dev` on 2026-09-08; re-verify there before asserting how a
 consumer uses a contract.
 
-| Contract (owned here)                                                                                               | Consumers                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.mise/tasks` atoms via `task_config.includes = ["git::https://github.com/nics-dp/meta.git//.mise/tasks?ref=main"]` | libdcf, ZenQuery, dcf-platform, dcf-platform-web, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-web, dcf-access-cli, dcf-catalog (root, `web/` and `vecsea/`), dcf-service, dcf-synth (root and `synth-core/`), dcf-mcp, otel-bundle, dcf-local-env, dcf-smoke, dcf-autoCICD, patroni, dcf-cloud-env |
-| `templates/facades/*` (copied, then extended per repo: `release-check`, …)                                         | every consumer above owns its own `mise.toml`; a template change does not propagate                                                                                                                                                                                                                        |
-| `mise-task.yml`                                                                                                     | every consumer above except dcf-autoCICD and dcf-cloud-env                                                                                                                                                                                                                                                 |
-| `pr-issue-check.yml`                                                                                                | every consumer above except dcf-cloud-env, plus dcf-db-cfg and dcf-cfg-templates                                                                                                                                                                                                                           |
-| `auto-release.yml`                                                                                                  | libdcf, ZenQuery, dcf-platform, dcf-platform-web, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-web, dcf-access-cli, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, patroni                                                                                                              |
-| `sbom-source.yml` / `codeql-reusable.yml`                                                                           | the `auto-release.yml` set without patroni for `sbom-source.yml`; the `auto-release.yml` set plus dcf-local-env for `codeql-reusable.yml`                                                                                                                                                                  |
-| `go-release.yml`                                                                                                    | dcf-platform, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-cli, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle                                                                                                                                                                           |
-| `artifacts-comment.yml`                                                                                             | none: no caller wires a PR snapshot build                                                                                                                                                                                                                                                                  |
-| `image-release.yml` + `sbom-image.yml`                                                                              | dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, patroni                                                                                                                                                                                                    |
-| `security-sarif.yml` / `scorecard.yml`                                                                              | libdcf, ZenQuery, dcf-platform, dcf-platform-web, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-web, dcf-access-cli, dcf-service, dcf-synth, otel-bundle, dcf-local-env, dcf-smoke, patroni (not dcf-catalog or dcf-mcp)                                                                             |
-| `dependency-review.yml`                                                                                             | libdcf, ZenQuery, dcf-platform, dcf-platform-web, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-web, dcf-access-cli, dcf-catalog, dcf-catalog-web, dcf-service, dcf-synth, dcf-mcp, otel-bundle, dcf-local-env, patroni                                                                              |
-| `go-dependency-submission.yml` / `node-dependency-submission.yml`                                                   | Go: libdcf, ZenQuery, dcf-platform, dcf-platform-cli, dcf-proxy, dcf-access, dcf-access-cli, dcf-service, dcf-synth, otel-bundle. Node: dcf-platform-web, dcf-access-web                                                                                                                                   |
-| `configs/*` fetched at atom runtime (`META_CONFIG_BASE`)                                                            | dcf-platform-web and dcf-catalog `web/` set `META_CONFIG_BASE` explicitly to the default; dcf-access-web relies on the default; dcf-platform-web, dcf-access-web and dcf-catalog `web/` commit the vitest / vite config and knip config that `node:test` / `node:knip` require                             |
-| `renovate-preset.json` via `github>nics-dp/meta:renovate-preset`                                                    | every consumer above except dcf-mcp, dcf-autoCICD and dcf-cfg-templates, which had no `renovate.json` on `origin/dev`; plus dcf-claude-plugins, which consumes the preset only (no `mise.toml`, no workflow calls)                                                                                         |
-| Org variable / secret names (`CI_READ_APP_CLIENT_ID`, `ci_read_app_private_key`, …) and the `README.md` setup steps | callers of the reusable workflows whose `workflow_call` block declares them (read the file; `dependency-review.yml`, `artifacts-comment.yml`, `node-dependency-submission.yml` and `sbom-image.yml` declare none)                                                                                          |
+| Contract (owned here)                                                                                               | Consumers                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.mise/tasks` atoms via `task_config.includes = ["git::https://github.com/nics-dp/meta.git//.mise/tasks?ref=main"]` | libdcf, ZenQuery, dcf-platform (root, `backend/`, `cli/` and `frontend/`), dcf-proxy, dcf-access (root, `backend/`, `cli/` and `frontend/`), dcf-catalog (root, `backend/`, `backend/vecsea/` and `frontend/`), dcf-service, dcf-synth (root and `synth-core/`), dcf-mcp, otel-bundle, dcf-local-env, dcf-smoke, dcf-autoCICD, dcf-cloud-env |
+| `templates/facades/*` (copied, then extended per repo: `release-check`, …)                                         | every consumer above owns its own `mise.toml`; a template change does not propagate                                                                                                                                                                                                                                                          |
+| `mise-task.yml`                                                                                                     | every consumer above except dcf-autoCICD and dcf-cloud-env                                                                                                                                                                                                                                                                                   |
+| `pr-issue-check.yml`                                                                                                | every consumer above except dcf-cloud-env, plus dcf-db-cfg and dcf-cfg-templates                                                                                                                                                                                                                                                             |
+| `auto-release.yml`                                                                                                  | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle                                                                                                                                                                                                                             |
+| `sbom-source.yml` / `codeql-reusable.yml`                                                                           | the `auto-release.yml` set for `sbom-source.yml`; the `auto-release.yml` set plus dcf-local-env for `codeql-reusable.yml`                                                                                                                                                                                                                    |
+| `go-release.yml`                                                                                                    | dcf-platform (`backend/` and `cli/` with `artifact_prefix`), dcf-proxy, dcf-access (`backend/` and `cli/` with `artifact_prefix`), dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle                                                                                                                                                 |
+| `artifacts-comment.yml`                                                                                             | none: no caller wires a PR snapshot build                                                                                                                                                                                                                                                                                                    |
+| `image-release.yml` + `sbom-image.yml`                                                                              | dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle                                                                                                                                                                                                                                               |
+| `security-sarif.yml` / `scorecard.yml`                                                                              | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, otel-bundle, dcf-local-env, dcf-smoke (not dcf-mcp)                                                                                                                                                                                              |
+| `dependency-review.yml`                                                                                             | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, dcf-local-env                                                                                                                                                                                                              |
+| `mise-audit.yml`                                                                                                    | none: no consumer calls it yet                                                                                                                                                                                                                                                                                                               |
+| `go-dependency-submission.yml` / `node-dependency-submission.yml`                                                   | Go: libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-service, dcf-synth, otel-bundle. Node: dcf-platform `frontend/`, dcf-access `frontend/`, dcf-catalog `frontend/`                                                                                                                                                              |
+| `configs/*` fetched at atom runtime (`META_CONFIG_BASE`)                                                            | dcf-platform `frontend/` and dcf-catalog `frontend/` set `META_CONFIG_BASE` explicitly to the default; dcf-access `frontend/` relies on the default; dcf-platform `frontend/`, dcf-access `frontend/` and dcf-catalog `frontend/` commit the vitest / vite config and knip config that `node:test` / `node:knip` require                     |
+| `renovate-preset.json` via `github>nics-dp/meta:renovate-preset`                                                    | every consumer above except dcf-mcp, dcf-autoCICD and dcf-cfg-templates, which had no `renovate.json` on `origin/dev`; plus dcf-claude-plugins, which consumes the preset only (no `mise.toml`, no workflow calls)                                                                                                                           |
+| Org variable / secret names (`CI_READ_APP_CLIENT_ID`, `ci_read_app_private_key`, …) and the `README.md` setup steps | callers of the reusable workflows whose `workflow_call` block declares them (read the file; `dependency-review.yml`, `artifacts-comment.yml`, `node-dependency-submission.yml` and `sbom-image.yml` declare none)                                                                                                                            |
 
 ## Design notes
 

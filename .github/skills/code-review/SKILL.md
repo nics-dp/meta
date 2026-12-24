@@ -22,9 +22,9 @@ description: Review pull requests in this repository for concrete defects and re
    convention entry is never grounds to stay silent on a change to the code
    it describes.
 2. Run the smallest relevant checked-in check and report commands and results
-   as evidence: `mise exec -- actionlint <file>` for a single workflow,
+   as evidence: `mise run iac:arbitre <file>` for a single workflow,
    `mise run all` for the full read-only gate (`mise:validate`,
-   `iac:actionlint`, `iac:shellcheck`, `iac:zizmor`, `iac:trivy`,
+   `iac:arbitre`, `iac:shellcheck`, `iac:zizmor`, `iac:trivy`,
    `ci:semgrep`; nothing in it mutates files, and `iac:trivy` fails on HIGH or
    CRITICAL findings and on a Trivy tool or run error), and `git diff --check` when the environment permits. There
    is no build task and no general test task; regression suites live under
@@ -46,10 +46,9 @@ description: Review pull requests in this repository for concrete defects and re
    config file or a secret name, verify it before asserting: use the configured
    GitHub MCP server (`get_file_contents`, `search_code` on `nics-dp/<repo>`)
    for every repository, including `libdcf`, `ZenQuery`, `dcf-platform`,
-   `dcf-platform-web`, `dcf-platform-cli`, `dcf-proxy`, `dcf-access`,
-   `dcf-access-web`, `dcf-access-cli`, `dcf-catalog`, `dcf-service`,
+   `dcf-proxy`, `dcf-access`, `dcf-catalog`, `dcf-service`,
    `dcf-synth`, `dcf-mcp`, `otel-bundle`, `dcf-local-env`, `dcf-smoke`,
-   `patroni`, `dcf-autoCICD`, `dcf-cloud-env`, `dcf-db-cfg`,
+   `dcf-autoCICD`, `dcf-cloud-env`, `dcf-db-cfg`,
    `dcf-cfg-templates` and `dcf-claude-plugins`. Read a consumer at its `dev`
    branch (`ref: dev`), the revision the polyrepo map was verified against;
    where a consumer pins a commit SHA instead of `@main`, read that commit

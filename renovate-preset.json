@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "nics-dp org-level Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077",
+  "description": "nics-dp org-level Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077. dependencyDashboardApproval keeps every update on the Dependency Dashboard until someone ticks it there, and Renovate opens a PR only then. Security fixes are deliberately exempt: Renovate's vulnerabilityAlerts defaults turn the approval off, and the preset leaves them so, so a fix for a vulnerable version opens its PR right away; vulnerabilityAlerts.automerge then merges it once the PR's checks pass. Renovate applies vulnerabilityAlerts after every package rule, so this covers a fix that needs a major update and overrides a repository's automerge false. No other update automerges.",
   "extends": [
     "config:recommended",
     ":timezone(Asia/Taipei)",
@@ -11,6 +11,11 @@
     "dhi.io": "dhi.io"
   },
   "minimumReleaseAge": "7 days",
+  "rebaseWhen": "conflicted",
+  "dependencyDashboardApproval": true,
+  "vulnerabilityAlerts": {
+    "automerge": true
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -90,7 +95,7 @@
   ],
   "packageRules": [
     {
-      "description": "Group Go module updates (dashboard-only, no PR until approved)",
+      "description": "Group Go module updates",
       "matchManagers": [
         "gomod"
       ],
@@ -99,9 +104,7 @@
       "labels": [
         "dependencies",
         "go"
-      ],
-      "automerge": false,
-      "dependencyDashboardApproval": true
+      ]
     },
     {
       "description": "Group GitHub Actions updates",
@@ -114,7 +117,6 @@
         "dependencies",
         "github-actions"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -131,7 +133,6 @@
         "dependencies",
         "docker"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -145,7 +146,7 @@
       "pinDigests": true
     },
     {
-      "description": "Group npm and bun updates (dashboard-only, no PR until approved)",
+      "description": "Group npm and bun updates",
       "matchManagers": [
         "npm",
         "bun"
@@ -155,12 +156,10 @@
       "labels": [
         "dependencies",
         "npm"
-      ],
-      "automerge": false,
-      "dependencyDashboardApproval": true
+      ]
     },
     {
-      "description": "Group Python updates (dashboard-only, no PR until approved)",
+      "description": "Group Python updates",
       "matchManagers": [
         "pep621",
         "poetry",
@@ -173,9 +172,7 @@
       "labels": [
         "dependencies",
         "python"
-      ],
-      "automerge": false,
-      "dependencyDashboardApproval": true
+      ]
     },
     {
       "description": "Group mise and pyenv dev tool updates",
@@ -189,7 +186,6 @@
         "dependencies",
         "mise"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -212,7 +208,7 @@
       "matchDepNames": [
         "golangci/golangci-lint",
         "hadolint/hadolint",
-        "rhysd/actionlint",
+        "jdx/arbitre",
         "anchore/syft",
         "charmbracelet/gum",
         "snyk/parlay"
@@ -238,7 +234,7 @@
       "matchDepNames": [
         "golangci/golangci-lint",
         "hadolint/hadolint",
-        "rhysd/actionlint",
+        "jdx/arbitre",
         "anchore/syft",
         "charmbracelet/gum",
         "jqlang/jq",
@@ -252,7 +248,6 @@
         "dependencies",
         "mise"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -270,7 +265,6 @@
         "dependencies",
         "helm"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -288,7 +282,6 @@
         "dependencies",
         "k8s"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -306,18 +299,9 @@
         "dependencies",
         "terraform"
       ],
-      "automerge": false,
       "assignees": [
         "charliie-dev"
       ]
-    },
-    {
-      "description": "Automerge patch updates",
-      "matchUpdateTypes": [
-        "patch"
-      ],
-      "automerge": true,
-      "automergeType": "pr"
     },
     {
       "description": "Do not let Renovate bump internal nics-dp Go modules (libdcf, ZenQuery, etc.). A consumer moves its pin by hand (`GOWORK=off go get <module>@<commit>`), and Renovate cannot reliably compute their pseudo-versions in its runner (it writes a bare commit SHA, producing an invalid go.mod).",
@@ -330,7 +314,7 @@
       "enabled": false
     },
     {
-      "description": "Collapse the Go toolchain's separate per-manager update PRs into one. go.mod's `toolchain` directive (gomod, depType toolchain), go.work's `toolchain` line (custom.regex), mise.toml (mise), the dhi.io/golang or golang builder image (dockerfile), setup-go's go-version (github-actions) and marked workflow go_version inputs (custom.regex) all track the same Go version but live in different manager groups, so they would otherwise open and merge as independent PRs (a mise bump landing while go.mod and the image lag). matchManagers scopes this to exactly those managers, so an unrelated dep named `go` in another ecosystem (e.g. an npm package) is not swept in — and its update policy is left untouched. dependencyDashboardApproval is off so the combined bump opens directly (overriding the gomod dashboard-only rule above for these deps); automerge is off so a human reviews the single PR. Note: groupName batches whatever updates are available in a given run — it does not wait for every member nor force identical versions across datasources, so this narrows the drift window rather than guaranteeing lockstep; the ci:toolchain-pins atom is the gate. go.mod's `go` directive is the module's minimum language version: it must stay below `toolchain` (the go command drops a toolchain line equal to it) and may lag it after a toolchain bump, so the preset leaves it to Renovate's default of not bumping it and ci:toolchain-pins does not compare it. Placed after the per-manager groups above to override them. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
+      "description": "Collapse the Go toolchain's separate per-manager update PRs into one. go.mod's `toolchain` directive (gomod, depType toolchain), go.work's `toolchain` line (custom.regex), mise.toml (mise), the dhi.io/golang or golang builder image (dockerfile), setup-go's go-version (github-actions) and marked workflow go_version inputs (custom.regex) all track the same Go version but live in different manager groups, so they would otherwise open and merge as independent PRs (a mise bump landing while go.mod and the image lag). matchManagers scopes this to exactly those managers, so an unrelated dep named `go` in another ecosystem (e.g. an npm package) is not swept in — and its update policy is left untouched. Note: groupName batches whatever updates are available in a given run — it does not wait for every member nor force identical versions across datasources, so this narrows the drift window rather than guaranteeing lockstep; the ci:toolchain-pins atom is the gate. go.mod's `go` directive is the module's minimum language version: it must stay below `toolchain` (the go command drops a toolchain line equal to it) and may lag it after a toolchain bump, so the preset leaves it to Renovate's default of not bumping it and ci:toolchain-pins does not compare it. Placed after the per-manager groups above to override them. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
       "matchManagers": [
         "gomod",
         "mise",
@@ -350,8 +334,6 @@
         "dependencies",
         "go"
       ],
-      "automerge": false,
-      "dependencyDashboardApproval": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -376,8 +358,6 @@
         "dependencies",
         "python"
       ],
-      "automerge": false,
-      "dependencyDashboardApproval": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -402,8 +382,6 @@
         "dependencies",
         "node"
       ],
-      "automerge": false,
-      "dependencyDashboardApproval": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -428,8 +406,6 @@
         "dependencies",
         "bun"
       ],
-      "automerge": false,
-      "dependencyDashboardApproval": false,
       "assignees": [
         "charliie-dev"
       ]
@@ -448,6 +424,26 @@
         "dhi.io/**"
       ],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "List callers' nics-dp/meta reusable workflow pin bumps (`uses: nics-dp/meta/.github/workflows/<file>.yml@<sha> # main`) on the Dependency Dashboard as soon as meta's main moves. These are our own workflows, reviewed when they landed on meta, so they skip the release-age wait (the opengrep policy exempts exactly this datasource and package) and the Monday schedule. A branch comment sends the ref to the github-digest datasource. meta's own calls to its reusables stay on @main, so merging a bump here cannot start another one.",
+      "matchDatasources": [
+        "github-digest"
+      ],
+      "matchPackageNames": [
+        "nics-dp/meta"
+      ],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "workflow"
+      ],
+      "groupName": "meta reusable workflows",
+      "minimumReleaseAge": null,
+      "schedule": [
+        "at any time"
+      ]
     }
   ]
 }

@@ -1,32 +1,23 @@
 rules:
   github-app:
     ignore:
-      # Existing App trust and permissions rely on job-local credential cleanup.
-      - auto-release.yml:200
-      - auto-release.yml:204
-      - auto-release.yml:233
-      - auto-release.yml:237
-      - codeql-reusable.yml:62
-      - codeql-reusable.yml:66
-      - go-dependency-submission.yml:51
-      - go-dependency-submission.yml:55
-      - go-release.yml:191
-      - go-release.yml:195
-      - image-release.yml:220
-      - image-release.yml:224
-      - license-inventory.yml:45
-      - mise-task.yml:124
-      - mise-task.yml:128
-      - pr-issue-check.yml:247
-      - sbom-source.yml:56
-      - sbom-source.yml:60
-      - scorecard.yml:61
-      - security-sarif.yml:147
-      - security-sarif.yml:151
+      # Org-wide App tokens (owner without repositories): private modules,
+      # org-wide scans and cross-repo issue lookups need every repository.
+      # Job-local credential cleanup bounds them.
+      - auto-release.yml:208
+      - codeql-reusable.yml:70
+      - go-dependency-submission.yml:59
+      - go-release.yml:272
+      - image-release.yml:236
+      - lib-dead-code.yml:56
+      - license-inventory.yml:47
+      - pr-issue-check.yml:249
+      - sbom-source.yml:64
+      - security-sarif.yml:155
   unpinned-uses:
     ignore:
       # Same-repo self-consumption follows protected main as the promotion boundary.
-      - self-dependency-review.yml:19
-      - self-pr-issue-check.yml:22
+      - self-dependency-review.yml:23
+      - self-pr-issue-check.yml:26
       - self-release.yml:28
-      - self-supply-chain.yml:24
+      - self-supply-chain.yml:28

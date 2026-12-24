@@ -48,7 +48,7 @@ if ! eval "args=(${usage_args:-})"; then
   exit 1
 fi
 # Module mode from lib/go-workspace: readonly in workspace mode, else vendor
-# when a vendor/ tree exists, else mod.
+# when the module root has a vendor/ tree, else mod.
 # shellcheck source=../lib/go-workspace
 source "$(dirname "$0")/../lib/go-workspace"
 go_mod="$GO_MOD_FLAG"

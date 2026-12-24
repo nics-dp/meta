@@ -43,13 +43,7 @@ opengrep scan --error --enable-nosem --config p/ci \
 # not duplicated here.
 [tasks.all]
 description = "Validation gate: task/workflow definitions + ci scans (auto-release driver entry point)"
-depends = [
-  "mise:validate",
-  "iac:actionlint",
-  "iac:shellcheck",
-  "iac:zizmor",
-  "ci",
-]
+depends = ["mise:validate", "iac:arbitre", "iac:shellcheck", "iac:zizmor", "ci"]
 
 # ==============================================================================
 #  SBOM Tasks

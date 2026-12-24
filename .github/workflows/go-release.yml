@@ -89,6 +89,39 @@ on:
         type: string
         default: '"windows-latest"'
         description: "Runner for Windows build jobs as JSON"
+      artifact_prefix:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Prefix for this call's run artifacts (binary-*, prebuilt-linux-*) and
+          its checksums release asset (checksums.txt and its cosign bundle), for a
+          caller that runs go-release more than once in one workflow, e.g. a
+          monorepo releasing a service and a CLI from one tag: artifact names are
+          unique per run and release assets per tag, so two unprefixed calls
+          collide. Empty or [A-Za-z0-9][A-Za-z0-9._-]* ending in "_" or "-",
+          without "binary-" or "prebuilt-" in it (e.g. "dcf-platform-cli_").
+          Empty keeps the unprefixed names. An
+          image-release job consuming this call's binaries passes the same value
+          as its prebuilt_artifact_prefix.
+      readme_path:
+        required: false
+        type: string
+        default: ""
+        description: >
+          README to put in each binary archive in place of the repository
+          root's README*, as a path relative to the repository root (e.g. a
+          monorepo project's own README). It must be a regular file inside the
+          checkout. Empty keeps the root README*.
+      source_archive:
+        required: false
+        type: boolean
+        default: true
+        description: >
+          Attach a git archive of the tagged tree as
+          <project_name>_<version>_source.tar.gz. A second go-release call for
+          the same repository and tag can set false: the first call's archive
+          already holds the same tree.
     secrets:
       ci_read_app_private_key:
         required: false
@@ -109,6 +142,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.result }}
       version: ${{ steps.version.outputs.version }}
@@ -122,6 +156,44 @@ jobs:
           # do not persist the GITHUB_TOKEN into the checkout so later steps
           # cannot be coerced into using it (CodeQL actions/untrusted-checkout).
           persist-credentials: false
+
+      - name: Validate artifact_prefix
+        if: inputs.artifact_prefix != ''
+        env:
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+        run: |
+          # The prefix lands in artifact names, a download glob and a release
+          # asset file name: keep it to a safe charset and end it in a separator
+          # so artifacts-comment can split it off. Without "binary-" or
+          # "prebuilt-" in it, another call's "<its prefix>binary-*" or
+          # "prebuilt-linux-*" download glob cannot match this call's artifacts.
+          if [[ ! "$ARTIFACT_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*[_-]$ || "$ARTIFACT_PREFIX" == *binary-* || "$ARTIFACT_PREFIX" == *prebuilt-* ]]; then
+            printf '::error::artifact_prefix must match [A-Za-z0-9][A-Za-z0-9._-]*, end in "_" or "-" and not contain "binary-" or "prebuilt-", got %q\n' "$ARTIFACT_PREFIX" | tr -d '\r'
+            exit 1
+          fi
+
+      - name: Validate readme_path
+        if: inputs.readme_path != ''
+        env:
+          README_PATH: ${{ inputs.readme_path }}
+        run: |
+          # A relative path to a regular file whose real path stays inside the
+          # checkout, so the archive step copies the caller's own file.
+          norm="${README_PATH#./}"
+          if [[ "$norm" == /* || "$norm" =~ (^|/)\.\.(/|$) || "$norm" == *[*?\[]* ]]; then
+            printf '::error::readme_path must be a relative path without ".." or glob characters, got %q\n' "$README_PATH" | tr -d '\r'
+            exit 1
+          fi
+          if [[ -L "$norm" || ! -f "$norm" ]]; then
+            printf '::error::readme_path must name a regular file in the repository, got %q\n' "$README_PATH" | tr -d '\r'
+            exit 1
+          fi
+          real=$(realpath -e -- "$norm")
+          ws=$(realpath -e -- "$GITHUB_WORKSPACE")
+          if [[ "$real" != "$ws"/* ]]; then
+            printf '::error::readme_path resolves outside the repository, got %q\n' "$README_PATH" | tr -d '\r'
+            exit 1
+          fi
 
       - name: Compute version
         id: version
@@ -140,6 +212,7 @@ jobs:
 
       - name: Generate build matrix
         id: matrix
+        shell: bash  # -eo pipefail: a failing tr or jq must fail the step
         env:
           PLATFORMS: ${{ inputs.platforms }}
           RUNS_ON_LINUX: ${{ inputs.runs_on }}
@@ -171,6 +244,7 @@ jobs:
   build:
     needs: prepare
     runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -192,7 +266,11 @@ jobs:
         with:
           client-id: ${{ vars.CI_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.ci_read_app_private_key }}
+          # Org-wide: private modules and submodules can come from any
+          # nics-dp repository.
+          # arbitre ignore=github-app
           owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,6 +408,7 @@ jobs:
           TARGET_GOARCH: ${{ matrix.goarch }}
           TARGET_GOARM: ${{ matrix.goarm }}
           PROJECT_NAME: ${{ inputs.project_name }}
+          README_PATH: ${{ inputs.readme_path }}
         run: |
           case "$TARGET_GOOS" in
             linux)   OS_TITLE="Linux" ;;
@@ -351,7 +430,12 @@ jobs:
           ARCHIVE_DIR="${PROJECT_NAME}_${VERSION}_${OS_TITLE}_${ARCH_LABEL}"
           mkdir -p "${ARCHIVE_DIR}"
           cp output/* "${ARCHIVE_DIR}/"
-          cp README* LICENSE* "${ARCHIVE_DIR}/" 2>/dev/null || true
+          if [ -n "$README_PATH" ]; then
+            cp -- "$README_PATH" "${ARCHIVE_DIR}/"
+            cp LICENSE* "${ARCHIVE_DIR}/" 2>/dev/null || true
+          else
+            cp README* LICENSE* "${ARCHIVE_DIR}/" 2>/dev/null || true
+          fi
 
           if [[ "$TARGET_GOOS" == "windows" ]]; then
             7z a -tzip "${ARCHIVE_DIR}.zip" "${ARCHIVE_DIR}"
@@ -364,7 +448,7 @@ jobs:
       - name: Upload binary archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binary-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('-v{0}', matrix.goarm) || '' }}
+          name: ${{ inputs.artifact_prefix }}binary-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('-v{0}', matrix.goarm) || '' }}
           path: ${{ steps.archive.outputs.file }}
           retention-days: ${{ inputs.snapshot && 7 || 30 }}
 
@@ -381,7 +465,8 @@ jobs:
           # prebuilt mode (not a user-facing release download); artifacts-comment
           # filters this prefix out of the PR comment. Include the GOARM suffix
           # (same as binary-*) so multiple 32-bit arm variants don't collide.
-          name: prebuilt-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('-v{0}', matrix.goarm) || '' }}
+          # artifact_prefix keeps two go-release calls in one run apart.
+          name: ${{ inputs.artifact_prefix }}prebuilt-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('-v{0}', matrix.goarm) || '' }}
           path: output/
           retention-days: 1
 
@@ -397,6 +482,7 @@ jobs:
     needs: [prepare, build]
     if: ${{ !inputs.snapshot }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       # attestations + id-token: write are required for
@@ -417,7 +503,9 @@ jobs:
       - name: Download all build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: binary-*
+          # Only this call's archives: another go-release in the same run uses a
+          # different artifact_prefix, and "binary-*" matches only unprefixed names.
+          pattern: ${{ inputs.artifact_prefix }}binary-*
           path: dist
           merge-multiple: true
 
@@ -425,6 +513,7 @@ jobs:
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
 
       - name: Generate source archive
+        if: inputs.source_archive
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PROJECT_NAME: ${{ inputs.project_name }}
@@ -435,13 +524,17 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
+        env:
+          CHECKSUMS: ${{ inputs.artifact_prefix }}checksums.txt
         run: |
           shopt -s nullglob
-          sha256sum ./*.tar.gz ./*.zip > checksums.txt
+          sha256sum ./*.tar.gz ./*.zip > "$CHECKSUMS"
 
       - name: Sign checksums with cosign
         working-directory: dist
-        run: cosign sign-blob --bundle checksums.txt.sigstore.json checksums.txt --yes
+        env:
+          CHECKSUMS: ${{ inputs.artifact_prefix }}checksums.txt
+        run: cosign sign-blob --bundle "${CHECKSUMS}.sigstore.json" "$CHECKSUMS" --yes
 
       # GitHub-native SLSA build provenance, complementary to the cosign
       # sign-blob above. subject-checksums points at the same checksums.txt
@@ -453,7 +546,7 @@ jobs:
         if: inputs.attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: dist/checksums.txt
+          subject-checksums: dist/${{ inputs.artifact_prefix }}checksums.txt
 
       - name: Upload release assets
         env:

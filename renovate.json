@@ -10,17 +10,16 @@
   },
   "packageRules": [
     {
-      "description": "Review Zizmor action, CLI, and image support together",
+      "description": "Zizmor action, CLI and image support move in one PR",
       "groupName": "zizmor security gate",
       "matchPackageNames": [
         "zizmorcore/zizmor-action",
         "zizmorcore/zizmor"
       ],
-      "automerge": false,
       "minimumReleaseAge": "7 days"
     },
     {
-      "description": "Review Anchore scan action and Grype together where they gate a workflow; the Grype pins in the mise atoms have their own rule below",
+      "description": "Anchore scan action and Grype move in one PR where they gate a workflow; the Grype pins in the mise atoms have their own rule below",
       "groupName": "grype path security gate",
       "matchPackageNames": [
         "anchore/scan-action",
@@ -29,7 +28,6 @@
       "matchFileNames": [
         ".github/workflows/**"
       ],
-      "automerge": false,
       "minimumReleaseAge": "7 days"
     },
     {
@@ -38,11 +36,10 @@
       "matchPackageNames": [
         "jdx/mise"
       ],
-      "automerge": false,
       "minimumReleaseAge": "7 days"
     },
     {
-      "description": "Scanner binaries: pinned for reproducibility and supply-chain review, refreshed on this rule's schedule with a short release-age buffer and automerged. Detection freshness comes from the databases and rule packs the scanners fetch at run time (trivy-db, grype-db, the opengrep registry); trufflehog's detectors ship in the binary, which is why this group runs more often than the preset's weekly default. opengrep and trufflehog reach this rule through the org preset's mise task-header manager, trivy through meta's own.",
+      "description": "Scanner binaries: pinned for reproducibility and supply-chain review, refreshed on this rule's schedule with a short release-age buffer, and merged by hand like every other update. Detection freshness comes from the databases and rule packs the scanners fetch at run time (trivy-db, grype-db, the opengrep registry); trufflehog's detectors ship in the binary, which is why this group runs more often than the preset's weekly default. opengrep and trufflehog reach this rule through the org preset's mise task-header manager, trivy through meta's own.",
       "matchPackageNames": [
         "aquasecurity/trivy",
         "opengrep/opengrep",
@@ -52,9 +49,7 @@
       "minimumReleaseAge": "3 days",
       "schedule": [
         "before 5am"
-      ],
-      "automerge": true,
-      "automergeType": "pr"
+      ]
     },
     {
       "description": "Grype in the mise scan atoms follows the security scanners policy; the workflow-side Grype, which gates ci.yml, stays under the grype path security gate rule. The two rules are disjoint by file pattern, so neither depends on ordering.",
@@ -68,27 +63,23 @@
       "minimumReleaseAge": "3 days",
       "schedule": [
         "before 5am"
-      ],
-      "automerge": true,
-      "automergeType": "pr"
+      ]
     },
     {
-      "description": "Go analysis tools used by the go:audit / go:dead-code / go:bench-compare atoms and the SARIF workflow open as one PR and keep the preset's review (no automerge): deadcode and benchstat ride x/tools and x/perf, whose minor releases can change analysis results or fail on new language features, so a bump needs a human look.",
+      "description": "Go analysis tools used by the go:audit / go:dead-code / go:bench-compare atoms and the SARIF workflow open as one PR: deadcode and benchstat ride x/tools and x/perf, whose minor releases can change analysis results or fail on new language features, so the group merges only on a green CI.",
       "groupName": "go analysis tools",
       "matchPackageNames": [
         "golang.org/x/vuln",
         "golang.org/x/tools",
         "golang.org/x/perf"
-      ],
-      "automerge": false
+      ]
     },
     {
-      "description": "parlay is pinned in two forms — the atoms' github:snyk/parlay header (matched by the org preset) and the SBOM workflows' go install line (matched by meta's manager); one group moves both in one PR and keeps the preset's review.",
+      "description": "parlay is pinned in two forms — the atoms' github:snyk/parlay header (matched by the org preset) and the SBOM workflows' go install line (matched by meta's manager); one group moves both in one PR.",
       "matchPackageNames": [
         "snyk/parlay"
       ],
-      "groupName": "parlay pins",
-      "automerge": false
+      "groupName": "parlay pins"
     }
   ],
   "customManagers": [
@@ -144,13 +135,14 @@
     },
     {
       "customType": "regex",
-      "description": "Update synchronized mise pins: the mise-task reusable workflow, auto-release.yml's mise_version input default, self-release.yml's explicit pass, the mise that mise-tools-image.yml embeds in the tool image, and the mise that security-sarif.yml installs gosec with",
+      "description": "Update synchronized mise pins: the mise-task reusable workflow, auto-release.yml's mise_version input default, self-release.yml's explicit pass, the mise that mise-tools-image.yml embeds in the tool image, the mise that security-sarif.yml installs gosec with, and the mise that mise-audit.yml audits with",
       "managerFilePatterns": [
         "/^\\.github/workflows/mise-task\\.yml$/",
         "/^\\.github/workflows/auto-release\\.yml$/",
         "/^\\.github/workflows/self-release\\.yml$/",
         "/^\\.github/workflows/mise-tools-image\\.yml$/",
-        "/^\\.github/workflows/security-sarif\\.yml$/"
+        "/^\\.github/workflows/security-sarif\\.yml$/",
+        "/^\\.github/workflows/mise-audit\\.yml$/"
       ],
       "matchStrings": [
         "jdx/mise-action@[\\s\\S]*?version:\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\"",
@@ -163,12 +155,12 @@
     },
     {
       "customType": "regex",
-      "description": "Update the ShellCheck pin in the mise task lint atom",
+      "description": "Update the ShellCheck pins in the mise task lint atoms (iac:shellcheck, iac:arbitre)",
       "managerFilePatterns": [
-        "/^\\.mise/tasks/iac/shellcheck$/"
+        "/^\\.mise/tasks/iac/(shellcheck|arbitre)$/"
       ],
       "matchStrings": [
-        "#MISE tools=\\{shellcheck=\\\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\\\"\\}"
+        "shellcheck=\\\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\\\""
       ],
       "depNameTemplate": "koalaman/shellcheck",
       "datasourceTemplate": "github-releases",
