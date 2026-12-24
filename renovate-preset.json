@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "nics-dp org-level Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077. dependencyDashboardApproval keeps every update on the Dependency Dashboard until someone ticks it there, and Renovate opens a PR only then. Security fixes are deliberately exempt: Renovate's vulnerabilityAlerts defaults turn the approval off, and the preset leaves them so, so a fix for a vulnerable version opens its PR right away. No rule automerges, so every PR is merged by hand.",
+  "description": "nics-dp org-level Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077. dependencyDashboardApproval keeps every update on the Dependency Dashboard until someone ticks it there, and Renovate opens a PR only then. Security fixes are deliberately exempt: Renovate's vulnerabilityAlerts defaults turn the approval off, and the preset leaves them so, so a fix for a vulnerable version opens its PR right away; vulnerabilityAlerts.automerge then merges it once the PR's checks pass. Renovate applies vulnerabilityAlerts after every package rule, so this covers a fix that needs a major update and overrides a repository's automerge false. No other update automerges.",
   "extends": [
     "config:recommended",
     ":timezone(Asia/Taipei)",
@@ -13,6 +13,9 @@
   "minimumReleaseAge": "7 days",
   "rebaseWhen": "conflicted",
   "dependencyDashboardApproval": true,
+  "vulnerabilityAlerts": {
+    "automerge": true
+  },
   "customManagers": [
     {
       "customType": "regex",

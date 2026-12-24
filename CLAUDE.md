@@ -394,7 +394,11 @@ before changing any of these; the mechanism is in the code, the history in
   update on the Dependency Dashboard until someone approves it there
   (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
   fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
-  the approval off, so they open a PR at once. Nothing automerges. meta's package rules only group dependencies and set release age
+  the approval off, so they open a PR at once, and the preset's
+  `vulnerabilityAlerts.automerge` merges it once its checks pass. Renovate
+  applies `vulnerabilityAlerts` after every package rule, so that covers a
+  major fix and a repository's `automerge: false` too. No other update
+  automerges. meta's package rules only group dependencies and set release age
   and schedule. → `renovate.json`,
   `renovate-preset.json`.
 
