@@ -390,9 +390,12 @@ before changing any of these; the mechanism is in the code, the history in
   consumers copy that file, which is why it is not meta-only); meta's own
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
-  lines and marked workflow inputs, the mise version). Nothing in the preset
-  or in meta's rules automerges: every update PR waits for a human merge, and
-  meta's package rules only group dependencies and set release age and schedule. → `renovate.json`,
+  lines and marked workflow inputs, the mise version). The preset keeps every
+  update on the Dependency Dashboard until someone approves it there
+  (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
+  fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
+  the approval off, so they open a PR at once. Nothing automerges. meta's package rules only group dependencies and set release age
+  and schedule. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
