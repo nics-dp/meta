@@ -124,7 +124,9 @@ jobs:
               exit 1
             fi
             # -d follows symlinks, so compare the physical path with the checkout.
-            real="$(CDPATH='' cd -- "$dir" && pwd -P)"
+            # cd takes "./$dir": an entry named "-" or "-x" would otherwise read
+            # as $OLDPWD or an option, even after "--".
+            real="$(CDPATH='' cd "./$dir" && pwd -P)"
             case "$real" in
               "$root" | "$root"/*) ;;
               *)
@@ -136,7 +138,7 @@ jobs:
             log="$logs/$n.sarif"
             status=0
             # stdin is the directory list; a config command must not consume it.
-            (cd "$dir" && mise audit --no-global --format sarif) </dev/null >"$log" || status=$?
+            (cd "./$dir" && mise audit --no-global --format sarif) </dev/null >"$log" || status=$?
             # Exit 1 means findings, but mise also exits 1 on an error; then the
             # log is empty, which the SARIF check below catches.
             if [ "$status" -gt 1 ]; then
