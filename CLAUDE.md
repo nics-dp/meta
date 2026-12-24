@@ -390,9 +390,9 @@ before changing any of these; the mechanism is in the code, the history in
   consumers copy that file, which is why it is not meta-only); meta's own
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
-  lines and marked workflow inputs, the mise version). The preset
-  automerges every non-major update and never a major one; meta's package rules
-  only group dependencies and set release age and schedule. → `renovate.json`,
+  lines and marked workflow inputs, the mise version). Nothing in the preset
+  or in meta's rules automerges: every update PR waits for a human merge, and
+  meta's package rules only group dependencies and set release age and schedule. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
