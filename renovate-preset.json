@@ -116,9 +116,6 @@
       "labels": [
         "dependencies",
         "github-actions"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -132,9 +129,6 @@
       "labels": [
         "dependencies",
         "docker"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -185,9 +179,6 @@
       "labels": [
         "dependencies",
         "mise"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -247,9 +238,6 @@
       "labels": [
         "dependencies",
         "mise"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -264,9 +252,6 @@
       "labels": [
         "dependencies",
         "helm"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -281,9 +266,6 @@
       "labels": [
         "dependencies",
         "k8s"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -298,9 +280,6 @@
       "labels": [
         "dependencies",
         "terraform"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -333,9 +312,6 @@
       "labels": [
         "dependencies",
         "go"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -357,9 +333,6 @@
       "labels": [
         "dependencies",
         "python"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -381,9 +354,6 @@
       "labels": [
         "dependencies",
         "node"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
@@ -405,9 +375,6 @@
       "labels": [
         "dependencies",
         "bun"
-      ],
-      "assignees": [
-        "charliie-dev"
       ]
     },
     {
