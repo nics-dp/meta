@@ -238,6 +238,12 @@ before changing any of these; the mechanism is in the code, the history in
   their 90-minute limit.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate_root.py`.
+- mutator decodes each test run's output as strict UTF-8 and crashes on any
+  other byte (a mutant that splits a multibyte character makes a failing test
+  print one), so `quality_mutate_file` hands it the test command through
+  `quality_ascii_output`, which keeps the exit status and cuts the output to
+  printable ASCII; regression suite
+  `python3 .github/tests/test_mutate_ascii_output.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
