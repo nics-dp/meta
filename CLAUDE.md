@@ -227,6 +227,14 @@ before changing any of these; the mechanism is in the code, the history in
   failing the atom. → `quality_memory_cap_setup` in
   `.mise/tasks/lib/quality-tools`; regression suite
   `python3 .github/tests/test_mutate_memory_cap.py`.
+- `go:mutate` gives each file a GOCACHE of its own and removes it when the
+  file is done. mutator builds in a fresh `run-<uuid>` worker directory, and
+  the go command keys a build on its directory, so worker builds never hit the
+  shared cache and only pile up in it (about a gigabyte per worker per file on
+  a large module) until the runner's disk is full. `-trimpath` would share the
+  cache but changes `runtime.Caller` paths that tests use to find files.
+  → the header comment in `.mise/tasks/go/mutate`; regression suite
+  `python3 .github/tests/test_go_mutate_root.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file

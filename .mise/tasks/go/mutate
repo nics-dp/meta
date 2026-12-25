@@ -25,6 +25,18 @@
 # (QUALITY_MUTATE_MEMORY_MAX; lib/quality-tools quality_memory_cap_setup).
 # go:test's coverage run is not capped.
 #
+# mutator builds each file's mutants in worker directories of a fresh run
+# directory (target/mutation-workers/run-<uuid>), and the go command keys a
+# package's build on its directory unless -trimpath is set, so no build a
+# worker puts in GOCACHE is ever found again. In the shared cache those builds
+# add up file after file (a full build of the module per worker per file, then
+# the mutated package and its dependents per mutant) until the disk is full.
+# Each file therefore runs with a GOCACHE of its own, removed once the file is
+# done; the shared cache gives a worker nothing but the standard library,
+# which the private cache builds again. -trimpath would let the builds share
+# one cache, but it changes what runtime.Caller reports, and tests that find
+# their files through it would fail.
+#
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
 # split one pull request's files between them. Each shard still writes the
@@ -151,7 +163,8 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 report=$(mktemp)
-trap 'rm -f "$report"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
+mutate_cache=""
+trap 'rm -f "$report"; [ -z "$mutate_cache" ] || rm -rf -- "$mutate_cache"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
 quality_memory_cap_setup go:mutate || exit 2
 quality_lock
 quality_go_profiles_aside "$mutate_root"
@@ -170,12 +183,15 @@ for f in "${files[@]}"; do
     continue
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
+  mutate_cache=$(mktemp -d) || { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
   if [ -n "$mutate_root" ]; then
     test_cmd=$(quality_memory_cap_wrap "cd $(printf '%q' "$mutate_prefix") && $test_cmd")
-    quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
+    GOCACHE=$mutate_cache quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
   else
-    quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
+    GOCACHE=$mutate_cache quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
   fi
+  rm -rf -- "$mutate_cache"
+  mutate_cache=""
 done
 
 quality_summary "Mutation testing$(quality_shard_label)" "$report"

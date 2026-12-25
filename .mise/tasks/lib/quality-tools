@@ -1008,6 +1008,13 @@ quality_memory_cap_teardown() {
 #
 # --mutate-all: mutator otherwise keeps a killed result for a function whose
 # text has not changed, which stays killed even after its tests are weakened.
+#
+# QUALITY_MUTATE_MAX_WORKERS, a positive integer, caps how many mutants of one
+# file run at once (mutator's --max-workers); unset, mutator runs one per core.
+# Each worker builds and links its own test binary, so a lower cap trades time
+# for CPU, memory and temporary disk on a machine with many cores. A
+# GitHub-hosted runner of a private repository has two cores, so the cap
+# changes nothing there.
 QUALITY_MUTATE_WORST=0
 QUALITY_MUTATE_WAIVER=0
 quality_mutate_file() {
@@ -1015,6 +1022,13 @@ quality_mutate_file() {
   local logged judged waive=0 failing=0 unreadable=""
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
+  if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
+    if ! [[ "$QUALITY_MUTATE_MAX_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+      echo "quality: QUALITY_MUTATE_MAX_WORKERS=$QUALITY_MUTATE_MAX_WORKERS is not a positive integer" >&2
+      exit 2
+    fi
+    args+=(--max-workers "$QUALITY_MUTATE_MAX_WORKERS")
+  fi
   one=$(mktemp)
   echo "==> $file ($test_cmd)"
   quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
