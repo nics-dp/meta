@@ -100,6 +100,7 @@ Consumer 在自家 `mise.toml` 定義同名 task 即覆寫（mise 偏好近檔�
 | `CGO_ENABLED`    | `1`                                                         | race detector 須 cgo               |
 | `GO_TEST_CGO_ENABLED` | empty                                                  | 有設定時覆寫 `CGO_ENABLED`，只作用於 source `lib/go-env` 的 atom（`go:test`、`go:crap`、`go:mutate` 等）；給建置關 cgo、但測試 package 連結 cgo-only 依賴的 repo |
 | `QUALITY_MUTATE_MEMORY_MAX` | `3G`                                              | `go:mutate` 每次測試執行（baseline 與每個 mutant 各自一份）的記憶體上限，cgroup 語法（位元組或 `K`／`M`／`G` 後綴），`off` 關閉；以 `lib/memory-cap` 把該次執行放進自己的 cgroup v2 子群組（`memory.max`、swap 0、`memory.oom.group`），超量即被 OOM kill，mutator 算成 killed。需 cgroup v2 memory controller 與 root（或免密碼 `sudo -n`，GitHub-hosted runner 有）；條件不足（macOS、cgroup v1、無 sudo）時印一行 notice 後不設上限照跑，不會讓 atom 失敗。`3G` 讓 2 核 7 GB 的 private repo 標準 runner 上兩個並行 worker 合計 6 GB；正常測試超過上限時 baseline 失敗（mutator exit 2），atom 失敗而不是把 mutant 誤判為 killed |
+| `QUALITY_MUTATE_MAX_WORKERS` | empty（每核一個） | `go:mutate`／`py:mutate`／`node:mutate` 一個檔案同時跑的 mutant 上限，傳給 mutator 的 `--max-workers`；須為正整數，否則 atom 失敗。每個 worker 各自建置、連結測試執行檔，本機核心多時調低可省 CPU、記憶體與暫存空間；private repo 的 GitHub-hosted runner 只有 2 核，設了也不變 |
 
 `go:report` 額外自動讀 `go.mod` module path 解析 component（支援短 module 名與 hostname-style `github.com/<org>/<repo>` path；在 module 根目錄下的專案目錄執行時，以 module path 加該目錄為前綴，專案外的 package 標為 `(module) <component>`）。
 
