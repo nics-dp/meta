@@ -210,6 +210,14 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertIn("internal/calc/gone.go: SKIPPED (no added or changed line)", result.stdout)
         _, args = self.run_atom(project, coverpkg)
         self.assertNotIn("--lines", args)
+        # Marking Go files binary does not hide the changed lines.
+        (self.repo / ".gitattributes").write_text("*.go -diff\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "binary"], check=True)
+        self.run_atom(project, coverpkg, expect=None, usage_files="",
+                      GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main")
+        _, *args = self.log.read_text().rstrip("\0").split("\0")
+        self.assertEqual(args[args.index("--lines") + 1], "3,5,6,7", args)
 
     def test_max_workers_reaches_mutator(self):
         project, coverpkg = self.project("backend")

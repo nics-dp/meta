@@ -122,19 +122,24 @@ quality_files() {
 
 # quality_changed_lines <base-ref> <file>: the lines of <file> a pull request
 # adds or changes since the merge base, comma-separated (mutator's --lines),
-# from the new side of `git diff -U0`; empty when it only deletes lines. A
-# failing git command fails the function.
+# from the new side of `git diff -U0`; empty when it only deletes lines.
+# --text and --no-textconv keep the diff textual whatever .gitattributes says,
+# so a pull request cannot hide its lines by marking a file binary. A diff with
+# no hunk at all (a mode-only change, or one git still would not show) returns
+# 3, and the caller mutates the whole file. A failing git command returns 1.
 quality_changed_lines() {
   local diff
-  diff=$(git -c core.quotePath=false diff -U0 --no-renames --no-ext-diff "$1...HEAD" -- "$2") || return 1
+  diff=$(git -c core.quotePath=false diff --text --no-textconv --no-color -U0 --no-renames --no-ext-diff \
+    "$1...HEAD" -- "$2") || return 1
   printf '%s\n' "$diff" | awk '
     /^@@ / {
+      hunks++
       split($3, h, ",")
       start = substr(h[1], 2)
       n = (2 in h) ? h[2] : 1
       for (i = 0; i < n; i++) out = out (out == "" ? "" : ",") (start + i)
     }
-    END { print out }'
+    END { print out; exit hunks ? 0 : 3 }'
 }
 
 # quality_go_sources / quality_py_sources / quality_node_sources [<base-ref>]:
