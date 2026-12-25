@@ -299,6 +299,19 @@ class GoMutateRootTest(unittest.TestCase):
                 self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
                 self.assertFalse(self.log.exists(), "mutator must not run")
 
+    def test_embed_inside_a_var_block_is_skipped(self):
+        project, coverpkg = self.project("backend")
+        emb = project / "internal/emb"
+        emb.mkdir(parents=True)
+        (emb / "data.txt").write_text("x\n")
+        (emb / "emb.go").write_text(
+            'package emb\n\nimport _ "embed"\n\nvar (\n\t//go:embed data.txt\n\tData string\n)\n'
+        )
+        result = self.run_atom(project, coverpkg, expect=None, usage_files="internal/emb/emb.go")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
+        self.assertFalse(self.log.exists(), "mutator must not run")
+
     def test_shard_cuts_the_normalized_names(self):
         project, coverpkg = self.project("backend")
         other = project / "internal/zed"
