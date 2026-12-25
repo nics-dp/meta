@@ -23,7 +23,9 @@ its `cd` included, runs behind lib/memory-cap. Each file runs with a GOCACHE
 of its own that starts with the shared cache's entries and is gone once the
 file is done, without touching the shared cache, and QUALITY_MUTATE_MAX_WORKERS reaches
 mutator as --max-workers when it is a positive integer and stops the atom
-otherwise.
+otherwise. On a pull request mutator gets --lines with the lines it adds or
+changes, a file it only deletes from is skipped, and named files get no
+--lines.
 """
 
 import os
@@ -187,6 +189,27 @@ class GoMutateRootTest(unittest.TestCase):
         for cache in caches:
             self.assertFalse(cache.exists(), f"{cache} must be removed once its file is done")
         self.assertTrue((shared / "seed").exists(), "removing a private cache must leave the shared one")
+
+    def test_pull_request_mutates_only_the_lines_it_changes(self):
+        project, coverpkg = self.project("backend")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.repo)]
+        (project / "internal/calc/gone.go").write_text("package calc\n\n// G returns 1.\n// It never changes.\nfunc G() int { return 1 }\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "base"], check=True)
+        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        calc = project / "internal/calc/calc.go"
+        calc.write_text(CALC.replace("// Add returns a + b.", "// Add returns the sum.") + "\n// One returns 1.\nfunc One() int { return 1 }\n")
+        (project / "internal/calc/gone.go").write_text("package calc\n\n// G returns 1.\nfunc G() int { return 1 }\n")
+        subprocess.run(git + ["commit", "-qam", "change"], check=True)
+        result = self.run_atom(project, coverpkg, expect=None, usage_files="",
+                               GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        _, *args = self.log.read_text().rstrip("\0").split("\0")
+        self.assertEqual(args[args.index("--lines") + 1], "3,5,6,7", args)
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+        self.assertIn("internal/calc/gone.go: SKIPPED (no added or changed line)", result.stdout)
+        _, args = self.run_atom(project, coverpkg)
+        self.assertNotIn("--lines", args)
 
     def test_max_workers_reaches_mutator(self):
         project, coverpkg = self.project("backend")

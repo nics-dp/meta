@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Mutation testing (mutator) for the Go files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
+#MISE description="Mutation testing (mutator) for the lines a pull request adds or changes in Go files; fails on any surviving mutant no in-source waiver covers"
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
-#USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate (default: the pull request's added or modified files)"
+#USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate, every line (default: the lines the pull request adds or changes)"
 #USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # Each mutant is judged by the tests of its own package, of its ancestor
@@ -17,7 +17,10 @@
 # a survivor waived on its own line by a `mutate:equivalent` comment; a stale
 # or malformed waiver fails it too (lib/mutate-waive.py). Outside a pull
 # request, with no files named, there is nothing to mutate: a whole-module run
-# is too slow for CI and is run by hand.
+# is too slow for CI and is run by hand. On a pull request only the lines it
+# adds or changes are mutated (lib/quality-tools quality_changed_lines,
+# QUALITY_MUTATE_LINES), so a survivor the pull request did not write does not
+# fail it; named files are mutated whole.
 #
 # Every test run mutator starts (the baseline and each mutant) runs under a
 # memory cap of its own where the host allows one, so a mutant whose tests
@@ -93,6 +96,7 @@ if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
 fi
 
 files=()
+base=""
 # shellcheck disable=SC2154
 if [ -n "${usage_files:-}" ]; then
   # shellcheck disable=SC2206
@@ -184,6 +188,18 @@ for f in "${files[@]}"; do
     echo "== $f SKIPPED: package uses //go:embed, which mutator's symlinked workers cannot build" >> "$report"
     skipped=$((skipped + 1))
     continue
+  fi
+  # On a pull request only the lines it adds or changes are mutated: a
+  # survivor elsewhere in the file predates it. A file it only deletes from
+  # has nothing to mutate.
+  QUALITY_MUTATE_LINES=""
+  if [ -n "$base" ]; then
+    QUALITY_MUTATE_LINES=$(quality_changed_lines "$base" "$f") ||
+      { echo "go:mutate: could not read the lines $f changes since $base" >&2; exit 2; }
+    if [ -z "$QUALITY_MUTATE_LINES" ]; then
+      echo "==> $f: SKIPPED (no added or changed line)"
+      continue
+    fi
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
   # Next to the shared cache, so the hard links stay on one filesystem.

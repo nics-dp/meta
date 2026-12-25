@@ -120,6 +120,23 @@ quality_files() {
   fi
 }
 
+# quality_changed_lines <base-ref> <file>: the lines of <file> a pull request
+# adds or changes since the merge base, comma-separated (mutator's --lines),
+# from the new side of `git diff -U0`; empty when it only deletes lines. A
+# failing git command fails the function.
+quality_changed_lines() {
+  local diff
+  diff=$(git -c core.quotePath=false diff -U0 --no-renames --no-ext-diff "$1...HEAD" -- "$2") || return 1
+  printf '%s\n' "$diff" | awk '
+    /^@@ / {
+      split($3, h, ",")
+      start = substr(h[1], 2)
+      n = (2 in h) ? h[2] : 1
+      for (i = 0; i < n; i++) out = out (out == "" ? "" : ",") (start + i)
+    }
+    END { print out }'
+}
+
 # quality_go_sources / quality_py_sources / quality_node_sources [<base-ref>]:
 # the source files crapper and mutator score for one language (quality_files
 # filtered). Tests, test trees, vendored or installed dependencies and build
@@ -865,7 +882,7 @@ quality_mutate_waive() {
   fi
   lib=$(dirname "${BASH_SOURCE[0]}")
   uvx --quiet --python "$QUALITY_PYTHON" --with "$QUALITY_TREE_SITTER" \
-    python "$lib/mutate-waive.py" "$1" "$2"
+    python "$lib/mutate-waive.py" "$@"
 }
 
 # quality_has_line <text> <prefix>: whether a line of <text> starts with
@@ -1009,6 +1026,10 @@ quality_memory_cap_teardown() {
 # --mutate-all: mutator otherwise keeps a killed result for a function whose
 # text has not changed, which stays killed even after its tests are weakened.
 #
+# QUALITY_MUTATE_LINES, comma-separated line numbers, limits the run to the
+# sites on those lines (mutator's --lines) and the waivers to the markers on
+# them, so a waiver on a line that was not mutated is not stale.
+#
 # QUALITY_MUTATE_MAX_WORKERS, a positive integer, caps how many mutants of one
 # file run at once (mutator's --max-workers); unset, mutator runs one per core.
 # Each worker builds and links its own test binary, so a lower cap trades time
@@ -1022,6 +1043,7 @@ quality_mutate_file() {
   local logged judged waive=0 failing=0 unreadable=""
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
+  [ -n "${QUALITY_MUTATE_LINES:-}" ] && args+=(--lines "$QUALITY_MUTATE_LINES")
   if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
     if ! [[ "$QUALITY_MUTATE_MAX_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
       echo "quality: QUALITY_MUTATE_MAX_WORKERS=$QUALITY_MUTATE_MAX_WORKERS is not a positive integer" >&2
@@ -1034,7 +1056,7 @@ quality_mutate_file() {
   quality_mutator "${args[@]}" --test-command "$test_cmd" "$target" > "$one" 2>&1 || code=$?
   cat "$one"
   if [ "$code" -eq 0 ] || [ "$code" -eq 3 ]; then
-    verdict=$(quality_mutate_waive "$file" "$one") || waive=$?
+    verdict=$(quality_mutate_waive "$file" "$one" ${QUALITY_MUTATE_LINES:+"$QUALITY_MUTATE_LINES"}) || waive=$?
     logged=$(grep -c '^SURVIVED' "$one" || true)
     judged=$(printf '%s\n' "$verdict" | grep -cE '^(SURVIVED|WAIVED)' || true)
     if quality_has_line "$verdict" SURVIVED || quality_has_line "$verdict" STALE \

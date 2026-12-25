@@ -236,6 +236,11 @@ before changing any of these; the mechanism is in the code, the history in
   The private cache starts as hard links to the shared one: an empty one
   compiles every dependency again for each file, which ran sharded jobs past
   their 90-minute limit.
+- On a pull request `go:mutate` mutates only the lines it adds or changes
+  (`quality_changed_lines` → `QUALITY_MUTATE_LINES` → mutator `--lines`), and
+  `mutate-waive.py` then reads only the markers on those lines, so a waiver
+  on an untouched line is not reported stale. Whole files left a pull request
+  that touched one line of an old file owning every old survivor in it.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate_root.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
