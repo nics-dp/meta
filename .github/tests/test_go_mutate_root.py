@@ -72,6 +72,15 @@ func TestAdd(t *testing.T) {{
 
 
 @unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
+def plain_test_command(args):
+    """The --test-command mutator got, without quality_ascii_output's filter."""
+    outer = shlex.split(args[args.index("--test-command") + 1])
+    assert outer[:4] == ["bash", "-o", "pipefail", "-c"], outer
+    inner = outer[4]
+    assert inner.startswith("{ ") and "; } 2>&1 | LC_ALL=C tr " in inner, inner
+    return inner[2 : inner.index("; } 2>&1 | LC_ALL=C tr ")]
+
+
 class GoMutateRootTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -138,7 +147,7 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(cwd_seen, project)
         self.assertEqual(args[args.index("--root") + 1], str(self.repo))
         self.assertEqual(args[-1], "backend/internal/calc/calc.go")
-        test_cmd = args[args.index("--test-command") + 1]
+        test_cmd = plain_test_command(args)
         self.assertTrue(test_cmd.startswith("cd backend && go test "), test_cmd)
         self.assertTrue(
             (project / "target/coverage/go/coverage.out").is_file(),
@@ -151,7 +160,7 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(cwd_seen, self.repo)
         self.assertNotIn("--root", args)
         self.assertEqual(args[-1], "internal/calc/calc.go")
-        test_cmd = args[args.index("--test-command") + 1]
+        test_cmd = plain_test_command(args)
         self.assertTrue(test_cmd.startswith("go test "), test_cmd)
 
     def test_memory_cap_wraps_the_test_command(self):
@@ -163,7 +172,7 @@ class GoMutateRootTest(unittest.TestCase):
         (self.bin / "sudo").chmod(0o755)
         _, args = self.run_atom(project, coverpkg, QUALITY_MUTATE_CGROUP_ROOT=str(cgroot),
                                 QUALITY_MUTATE_MEMORY_MAX="2G")
-        wrapped = shlex.split(args[args.index("--test-command") + 1])
+        wrapped = shlex.split(plain_test_command(args))
         self.assertEqual(wrapped[:2], ["bash", str(ROOT / ".mise/tasks/lib/memory-cap")])
         self.assertTrue(wrapped[2].startswith(f"{cgroot}/quality-mutate-"), wrapped)
         self.assertEqual(wrapped[3], "2G")
