@@ -20,7 +20,8 @@ files are cut after they are normalized, so every spelling lands in the same
 shard. The cases see no cgroup tree, so the test command is the plain one;
 given a (fake) cgroup v2 tree with the memory controller, the whole command,
 its `cd` included, runs behind lib/memory-cap. Each file runs with a GOCACHE
-of its own, gone once the atom ends, and QUALITY_MUTATE_MAX_WORKERS reaches
+of its own that starts with the shared cache's entries and is gone once the
+file is done, without touching the shared cache, and QUALITY_MUTATE_MAX_WORKERS reaches
 mutator as --max-workers when it is a positive integer and stops the atom
 otherwise.
 """
@@ -41,7 +42,7 @@ while [ "$#" -gt 0 ] && [ "$1" != mutator ]; do shift; done
 shift
 printf '%s\\0' "$PWD" "$@" > "$STUB_UVX_LOG"
 if [ -n "${STUB_CACHE_LOG:-}" ]; then
-  if [ -d "$GOCACHE" ]; then echo "$GOCACHE present"; else echo "$GOCACHE absent"; fi >> "$STUB_CACHE_LOG"
+  if [ -e "$GOCACHE/seed" ]; then echo "$GOCACHE seeded"; elif [ -d "$GOCACHE" ]; then echo "$GOCACHE present"; else echo "$GOCACHE absent"; fi >> "$STUB_CACHE_LOG"
 fi
 if [ -n "${STUB_PROBE:-}" ]; then
   if [ -e "$STUB_PROBE" ]; then echo present; else echo absent; fi > "$STUB_PROBE_LOG"
@@ -174,15 +175,18 @@ class GoMutateRootTest(unittest.TestCase):
         )
         cache_log = self.tmp / "cache.log"
         shared = self.tmp / "shared-cache"
+        shared.mkdir()
+        (shared / "seed").write_text("built before\n")
         self.run_atom(project, coverpkg, STUB_CACHE_LOG=str(cache_log), GOCACHE=str(shared),
                       usage_files="internal/calc/calc.go internal/calc/sub.go")
         seen = [line.rsplit(" ", 1) for line in cache_log.read_text().splitlines()]
-        self.assertEqual([state for _, state in seen], ["present", "present"], seen)
+        self.assertEqual([state for _, state in seen], ["seeded", "seeded"], seen)
         caches = [Path(path) for path, _ in seen]
         self.assertNotEqual(caches[0], caches[1])
         self.assertNotIn(shared, caches)
         for cache in caches:
             self.assertFalse(cache.exists(), f"{cache} must be removed once its file is done")
+        self.assertTrue((shared / "seed").exists(), "removing a private cache must leave the shared one")
 
     def test_max_workers_reaches_mutator(self):
         project, coverpkg = self.project("backend")

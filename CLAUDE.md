@@ -233,6 +233,9 @@ before changing any of these; the mechanism is in the code, the history in
   shared cache and only pile up in it (about a gigabyte per worker per file on
   a large module) until the runner's disk is full. `-trimpath` would share the
   cache but changes `runtime.Caller` paths that tests use to find files.
+  The private cache starts as hard links to the shared one: an empty one
+  compiles every dependency again for each file, which ran sharded jobs past
+  their 90-minute limit.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate_root.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:

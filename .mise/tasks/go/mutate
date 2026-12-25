@@ -32,10 +32,12 @@
 # add up file after file (a full build of the module per worker per file, then
 # the mutated package and its dependents per mutant) until the disk is full.
 # Each file therefore runs with a GOCACHE of its own, removed once the file is
-# done; the shared cache gives a worker nothing but the standard library,
-# which the private cache builds again. -trimpath would let the builds share
-# one cache, but it changes what runtime.Caller reports, and tests that find
-# their files through it would fail.
+# done. The private cache starts as hard links to the shared one (a clone
+# where hard links are not available), so the standard library and the
+# coverage run's builds are not compiled again and take no extra disk; only
+# what the file's own runs add is removed with it. -trimpath would let the
+# builds share one cache, but it changes what runtime.Caller reports, and
+# tests that find their files through it would fail.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
@@ -169,6 +171,7 @@ quality_memory_cap_setup go:mutate || exit 2
 quality_lock
 quality_go_profiles_aside "$mutate_root"
 quality_go_coverage
+shared_cache=$(go env GOCACHE) || { echo "go:mutate: go env GOCACHE failed" >&2; exit 2; }
 
 skipped=0
 for f in "${files[@]}"; do
@@ -183,7 +186,15 @@ for f in "${files[@]}"; do
     continue
   fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
-  mutate_cache=$(mktemp -d) || { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  # Next to the shared cache, so the hard links stay on one filesystem.
+  mutate_cache=$(mktemp -d "$(dirname -- "$shared_cache")/go-mutate-cache.XXXXXX" 2>/dev/null || mktemp -d) ||
+    { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  if [ -d "$shared_cache" ]; then
+    cp -al "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
+      cp -cR "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
+      { rm -rf -- "$mutate_cache" && mkdir -- "$mutate_cache"; } ||
+      { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  fi
   if [ -n "$mutate_root" ]; then
     test_cmd=$(quality_memory_cap_wrap "cd $(printf '%q' "$mutate_prefix") && $test_cmd")
     GOCACHE=$mutate_cache quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
