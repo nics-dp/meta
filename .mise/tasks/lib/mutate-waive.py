@@ -2,7 +2,10 @@
 """Apply the in-source `mutate:equivalent` waivers of one source file to
 mutator's site log for that file.
 
-    mutate-waive.py <source> <log>
+    mutate-waive.py <source> <log> [<line,line,...>]
+
+With line numbers, only the markers on those lines are read: mutator ran only
+the sites on them (its --lines), so a marker elsewhere has nothing to waive.
 
 A waiver is a line comment on the mutated line that names the equivalent
 mutants there and says why no test can tell them from the original:
@@ -134,8 +137,12 @@ def parse_markers(comments: list[tuple[int, str]]):
     return waivers, malformed
 
 
-def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[list[str], bool]:
+def verdict(
+    source: str, comments: list[tuple[int, str]], log: str, lines: set[int] | None = None
+) -> tuple[list[str], bool]:
     """The verdict lines for one file and whether the gate passes."""
+    if lines is not None:
+        comments = [(line, text) for line, text in comments if line in lines]
     waivers, malformed = parse_markers(comments)
     # How many sites each (line, mutation) pair may still waive, and the
     # statuses of the sites with a named pair that did not survive.
@@ -187,10 +194,15 @@ def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[lis
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print("usage: mutate-waive.py <source> <log>", file=sys.stderr)
+    if len(argv) not in (3, 4):
+        print("usage: mutate-waive.py <source> <log> [<line,line,...>]", file=sys.stderr)
         return 2
     source, log = Path(argv[1]), Path(argv[2])
+    try:
+        lines = {int(n) for n in argv[3].split(",")} if len(argv) == 4 else None
+    except ValueError:
+        print(f"mutate-waive: {argv[3]!r} is not a list of line numbers", file=sys.stderr)
+        return 2
     try:
         comments = line_comments(source)
     except Exception as error:  # noqa: BLE001 - any parse failure is exit 2, never a verdict
@@ -198,9 +210,9 @@ def main(argv: list[str]) -> int:
         return 2
     # newline="" keeps a lone \r inside its line, where split("\n") leaves it.
     with log.open(encoding="utf-8", errors="replace", newline="") as handle:
-        lines, passed = verdict(str(source), comments, handle.read())
-    if lines:
-        print("\n".join(lines))
+        out, passed = verdict(str(source), comments, handle.read(), lines)
+    if out:
+        print("\n".join(out))
     return 0 if passed else 1
 
 

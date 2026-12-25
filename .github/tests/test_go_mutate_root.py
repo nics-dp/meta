@@ -19,7 +19,13 @@ is set aside while mutator runs and put back afterwards. Under --shard the
 files are cut after they are normalized, so every spelling lands in the same
 shard. The cases see no cgroup tree, so the test command is the plain one;
 given a (fake) cgroup v2 tree with the memory controller, the whole command,
-its `cd` included, runs behind lib/memory-cap.
+its `cd` included, runs behind lib/memory-cap. Each file runs with a GOCACHE
+of its own that starts with the shared cache's entries and is gone once the
+file is done, without touching the shared cache, and QUALITY_MUTATE_MAX_WORKERS reaches
+mutator as --max-workers when it is a positive integer and stops the atom
+otherwise. On a pull request mutator gets --lines with the lines it adds or
+changes, a file it only deletes from is skipped, and named files get no
+--lines.
 """
 
 import os
@@ -37,6 +43,9 @@ STUB = """#!/usr/bin/env bash
 while [ "$#" -gt 0 ] && [ "$1" != mutator ]; do shift; done
 shift
 printf '%s\\0' "$PWD" "$@" > "$STUB_UVX_LOG"
+if [ -n "${STUB_CACHE_LOG:-}" ]; then
+  if [ -e "$GOCACHE/seed" ]; then echo "$GOCACHE seeded"; elif [ -d "$GOCACHE" ]; then echo "$GOCACHE present"; else echo "$GOCACHE absent"; fi >> "$STUB_CACHE_LOG"
+fi
 if [ -n "${STUB_PROBE:-}" ]; then
   if [ -e "$STUB_PROBE" ]; then echo present; else echo absent; fi > "$STUB_PROBE_LOG"
 fi
@@ -63,6 +72,15 @@ func TestAdd(t *testing.T) {{
 
 
 @unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
+def plain_test_command(args):
+    """The --test-command mutator got, without quality_ascii_output's filter."""
+    outer = shlex.split(args[args.index("--test-command") + 1])
+    assert outer[:4] == ["bash", "-o", "pipefail", "-c"], outer
+    inner = outer[4]
+    assert inner.startswith("{ ") and "; } 2>&1 | LC_ALL=C tr " in inner, inner
+    return inner[2 : inner.index("; } 2>&1 | LC_ALL=C tr ")]
+
+
 class GoMutateRootTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -129,7 +147,7 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(cwd_seen, project)
         self.assertEqual(args[args.index("--root") + 1], str(self.repo))
         self.assertEqual(args[-1], "backend/internal/calc/calc.go")
-        test_cmd = args[args.index("--test-command") + 1]
+        test_cmd = plain_test_command(args)
         self.assertTrue(test_cmd.startswith("cd backend && go test "), test_cmd)
         self.assertTrue(
             (project / "target/coverage/go/coverage.out").is_file(),
@@ -142,7 +160,7 @@ class GoMutateRootTest(unittest.TestCase):
         self.assertEqual(cwd_seen, self.repo)
         self.assertNotIn("--root", args)
         self.assertEqual(args[-1], "internal/calc/calc.go")
-        test_cmd = args[args.index("--test-command") + 1]
+        test_cmd = plain_test_command(args)
         self.assertTrue(test_cmd.startswith("go test "), test_cmd)
 
     def test_memory_cap_wraps_the_test_command(self):
@@ -154,12 +172,76 @@ class GoMutateRootTest(unittest.TestCase):
         (self.bin / "sudo").chmod(0o755)
         _, args = self.run_atom(project, coverpkg, QUALITY_MUTATE_CGROUP_ROOT=str(cgroot),
                                 QUALITY_MUTATE_MEMORY_MAX="2G")
-        wrapped = shlex.split(args[args.index("--test-command") + 1])
+        wrapped = shlex.split(plain_test_command(args))
         self.assertEqual(wrapped[:2], ["bash", str(ROOT / ".mise/tasks/lib/memory-cap")])
         self.assertTrue(wrapped[2].startswith(f"{cgroot}/quality-mutate-"), wrapped)
         self.assertEqual(wrapped[3], "2G")
         self.assertEqual(len(wrapped), 6, wrapped)
         self.assertTrue(wrapped[5].startswith("cd backend && go test "), wrapped[5])
+
+    def test_each_file_runs_with_a_build_cache_of_its_own(self):
+        project, coverpkg = self.project("backend")
+        (project / "internal/calc/sub.go").write_text(
+            "package calc\n\n// Sub returns a - b.\nfunc Sub(a, b int) int { return a - b }\n"
+        )
+        cache_log = self.tmp / "cache.log"
+        shared = self.tmp / "shared-cache"
+        shared.mkdir()
+        (shared / "seed").write_text("built before\n")
+        self.run_atom(project, coverpkg, STUB_CACHE_LOG=str(cache_log), GOCACHE=str(shared),
+                      usage_files="internal/calc/calc.go internal/calc/sub.go")
+        seen = [line.rsplit(" ", 1) for line in cache_log.read_text().splitlines()]
+        self.assertEqual([state for _, state in seen], ["seeded", "seeded"], seen)
+        caches = [Path(path) for path, _ in seen]
+        self.assertNotEqual(caches[0], caches[1])
+        self.assertNotIn(shared, caches)
+        for cache in caches:
+            self.assertFalse(cache.exists(), f"{cache} must be removed once its file is done")
+        self.assertTrue((shared / "seed").exists(), "removing a private cache must leave the shared one")
+
+    def test_pull_request_mutates_only_the_lines_it_changes(self):
+        project, coverpkg = self.project("backend")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.repo)]
+        (project / "internal/calc/gone.go").write_text("package calc\n\n// G returns 1.\n// It never changes.\nfunc G() int { return 1 }\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "base"], check=True)
+        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        calc = project / "internal/calc/calc.go"
+        calc.write_text(CALC.replace("// Add returns a + b.", "// Add returns the sum.") + "\n// One returns 1.\nfunc One() int { return 1 }\n")
+        (project / "internal/calc/gone.go").write_text("package calc\n\n// G returns 1.\nfunc G() int { return 1 }\n")
+        subprocess.run(git + ["commit", "-qam", "change"], check=True)
+        result = self.run_atom(project, coverpkg, expect=None, usage_files="",
+                               GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        _, *args = self.log.read_text().rstrip("\0").split("\0")
+        self.assertEqual(args[args.index("--lines") + 1], "3,5,6,7", args)
+        self.assertEqual(args[-1], "backend/internal/calc/calc.go")
+        self.assertIn("internal/calc/gone.go: SKIPPED (no added or changed line)", result.stdout)
+        _, args = self.run_atom(project, coverpkg)
+        self.assertNotIn("--lines", args)
+        # Marking Go files binary does not hide the changed lines.
+        (self.repo / ".gitattributes").write_text("*.go -diff\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "binary"], check=True)
+        self.run_atom(project, coverpkg, expect=None, usage_files="",
+                      GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main")
+        _, *args = self.log.read_text().rstrip("\0").split("\0")
+        self.assertEqual(args[args.index("--lines") + 1], "3,5,6,7", args)
+
+    def test_max_workers_reaches_mutator(self):
+        project, coverpkg = self.project("backend")
+        _, args = self.run_atom(project, coverpkg)
+        self.assertNotIn("--max-workers", args)
+        _, args = self.run_atom(project, coverpkg, QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertEqual(args[args.index("--max-workers") + 1], "2")
+
+    def test_max_workers_that_is_not_a_positive_integer_stops_the_atom(self):
+        project, coverpkg = self.project("backend")
+        for value in ["0", "-1", "two", "2 --verbose"]:
+            with self.subTest(value=value):
+                result = self.run_atom(project, coverpkg, expect=2, QUALITY_MUTATE_MAX_WORKERS=value)
+                self.assertIn("is not a positive integer", result.stderr)
+                self.assertFalse(self.log.exists(), "mutator must not run")
 
     def test_project_dir_too_deep_for_mutator_stops_the_atom(self):
         project, coverpkg = self.project("services/api/backend")
@@ -225,6 +307,19 @@ class GoMutateRootTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
                 self.assertFalse(self.log.exists(), "mutator must not run")
+
+    def test_embed_inside_a_var_block_is_skipped(self):
+        project, coverpkg = self.project("backend")
+        emb = project / "internal/emb"
+        emb.mkdir(parents=True)
+        (emb / "data.txt").write_text("x\n")
+        (emb / "emb.go").write_text(
+            'package emb\n\nimport _ "embed"\n\nvar (\n\t//go:embed data.txt\n\tData string\n)\n'
+        )
+        result = self.run_atom(project, coverpkg, expect=None, usage_files="internal/emb/emb.go")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("internal/emb/emb.go: SKIPPED", result.stdout)
+        self.assertFalse(self.log.exists(), "mutator must not run")
 
     def test_shard_cuts_the_normalized_names(self):
         project, coverpkg = self.project("backend")

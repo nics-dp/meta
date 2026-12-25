@@ -201,6 +201,14 @@ class VerdictTest(unittest.TestCase):
                     lines[0], 'STALE     a.go:2 "+ -> -": the site with this mutation is UNCOVERED'
                 )
 
+    def test_lines_limit_the_markers_read(self):
+        comments = [(2, '//mutate:equivalent "+ -> -" on a line not mutated'), (4, "//mutate:equivalent")]
+        lines, passed = self.waive.verdict("a.go", comments, "KILLED    a.go:3 + -> -\n", {3})
+        self.assertTrue(passed, lines)
+        self.assertEqual(lines, [])
+        lines, passed = self.waive.verdict("a.go", comments, "KILLED    a.go:3 + -> -\n")
+        self.assertFalse(passed, lines)
+
     def test_each_quoted_mutation_waives_one_site(self):
         two = "SURVIVED  a.go:2 + -> -\nSURVIVED  a.go:2 + -> -\n"
         lines, passed = self.verdict([(2, '//mutate:equivalent "+ -> -" first plus only')], two)

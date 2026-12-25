@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Mutation testing (mutator) for the Go files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
+#MISE description="Mutation testing (mutator) for the lines a pull request adds or changes in Go files; fails on any surviving mutant no in-source waiver covers"
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
-#USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate (default: the pull request's added or modified files)"
+#USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate, every line (default: the lines the pull request adds or changes)"
 #USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # Each mutant is judged by the tests of its own package, of its ancestor
@@ -17,13 +17,30 @@
 # a survivor waived on its own line by a `mutate:equivalent` comment; a stale
 # or malformed waiver fails it too (lib/mutate-waive.py). Outside a pull
 # request, with no files named, there is nothing to mutate: a whole-module run
-# is too slow for CI and is run by hand.
+# is too slow for CI and is run by hand. On a pull request only the lines it
+# adds or changes are mutated (lib/quality-tools quality_changed_lines,
+# QUALITY_MUTATE_LINES), so a survivor the pull request did not write does not
+# fail it; named files are mutated whole.
 #
 # Every test run mutator starts (the baseline and each mutant) runs under a
 # memory cap of its own where the host allows one, so a mutant whose tests
 # allocate without bound is killed instead of taking the runner down
 # (QUALITY_MUTATE_MEMORY_MAX; lib/quality-tools quality_memory_cap_setup).
 # go:test's coverage run is not capped.
+#
+# mutator builds each file's mutants in worker directories of a fresh run
+# directory (target/mutation-workers/run-<uuid>), and the go command keys a
+# package's build on its directory unless -trimpath is set, so no build a
+# worker puts in GOCACHE is ever found again. In the shared cache those builds
+# add up file after file (a full build of the module per worker per file, then
+# the mutated package and its dependents per mutant) until the disk is full.
+# Each file therefore runs with a GOCACHE of its own, removed once the file is
+# done. The private cache starts as hard links to the shared one (a clone
+# where hard links are not available), so the standard library and the
+# coverage run's builds are not compiled again and take no extra disk; only
+# what the file's own runs add is removed with it. -trimpath would let the
+# builds share one cache, but it changes what runtime.Caller reports, and
+# tests that find their files through it would fail.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
@@ -79,6 +96,7 @@ if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
 fi
 
 files=()
+base=""
 # shellcheck disable=SC2154
 if [ -n "${usage_files:-}" ]; then
   # shellcheck disable=SC2206
@@ -151,11 +169,13 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 report=$(mktemp)
-trap 'rm -f "$report"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
+mutate_cache=""
+trap 'rm -f "$report"; [ -z "$mutate_cache" ] || rm -rf -- "$mutate_cache"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
 quality_memory_cap_setup go:mutate || exit 2
 quality_lock
 quality_go_profiles_aside "$mutate_root"
 quality_go_coverage
+shared_cache=$(go env GOCACHE) || { echo "go:mutate: go env GOCACHE failed" >&2; exit 2; }
 
 skipped=0
 for f in "${files[@]}"; do
@@ -163,19 +183,48 @@ for f in "${files[@]}"; do
   # //go:embed refuses a symlink ("cannot embed irregular file"), so every
   # worker build of such a package fails and mutator would count each mutant
   # as killed. Those files are reported as not mutated instead of passing.
-  if grep -qs -e '^//go:embed' -- "$(dirname -- "$f")"/*.go; then
+  if grep -qsE '^[[:space:]]*//go:embed' -- "$(dirname -- "$f")"/*.go; then
     echo "==> $f: SKIPPED (package uses //go:embed; mutator workers cannot build it)"
     echo "== $f SKIPPED: package uses //go:embed, which mutator's symlinked workers cannot build" >> "$report"
     skipped=$((skipped + 1))
     continue
   fi
+  # On a pull request only the lines it adds or changes are mutated: a
+  # survivor elsewhere in the file predates it. A file it only deletes from
+  # has nothing to mutate; a diff with no hunk mutates the whole file.
+  QUALITY_MUTATE_LINES=""
+  if [ -n "$base" ]; then
+    lines_code=0
+    QUALITY_MUTATE_LINES=$(quality_changed_lines "$base" "$f") || lines_code=$?
+    if [ "$lines_code" -eq 3 ]; then
+      QUALITY_MUTATE_LINES=""
+    elif [ "$lines_code" -ne 0 ]; then
+      echo "go:mutate: could not read the lines $f changes since $base" >&2
+      exit 2
+    elif [ -z "$QUALITY_MUTATE_LINES" ]; then
+      echo "==> $f: SKIPPED (no added or changed line)"
+      echo "== $f SKIPPED: the pull request only deletes lines from it" >> "$report"
+      continue
+    fi
+  fi
   test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
+  # Next to the shared cache, so the hard links stay on one filesystem.
+  mutate_cache=$(mktemp -d "$(dirname -- "$shared_cache")/go-mutate-cache.XXXXXX" 2>/dev/null || mktemp -d) ||
+    { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  if [ -d "$shared_cache" ]; then
+    cp -al "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
+      cp -cR "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
+      { rm -rf -- "$mutate_cache" && mkdir -- "$mutate_cache"; } ||
+      { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  fi
   if [ -n "$mutate_root" ]; then
     test_cmd=$(quality_memory_cap_wrap "cd $(printf '%q' "$mutate_prefix") && $test_cmd")
-    quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
+    GOCACHE=$mutate_cache quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
   else
-    quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
+    GOCACHE=$mutate_cache quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
   fi
+  rm -rf -- "$mutate_cache"
+  mutate_cache=""
 done
 
 quality_summary "Mutation testing$(quality_shard_label)" "$report"

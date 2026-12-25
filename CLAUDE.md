@@ -227,6 +227,28 @@ before changing any of these; the mechanism is in the code, the history in
   failing the atom. → `quality_memory_cap_setup` in
   `.mise/tasks/lib/quality-tools`; regression suite
   `python3 .github/tests/test_mutate_memory_cap.py`.
+- `go:mutate` gives each file a GOCACHE of its own and removes it when the
+  file is done. mutator builds in a fresh `run-<uuid>` worker directory, and
+  the go command keys a build on its directory, so worker builds never hit the
+  shared cache and only pile up in it (about a gigabyte per worker per file on
+  a large module) until the runner's disk is full. `-trimpath` would share the
+  cache but changes `runtime.Caller` paths that tests use to find files.
+  The private cache starts as hard links to the shared one: an empty one
+  compiles every dependency again for each file, which ran sharded jobs past
+  their 90-minute limit.
+- On a pull request `go:mutate` mutates only the lines it adds or changes
+  (`quality_changed_lines` → `QUALITY_MUTATE_LINES` → mutator `--lines`), and
+  `mutate-waive.py` then reads only the markers on those lines, so a waiver
+  on an untouched line is not reported stale. Whole files left a pull request
+  that touched one line of an old file owning every old survivor in it.
+- mutator decodes each test run's output as strict UTF-8 and crashes on any
+  other byte (a mutant that splits a multibyte character makes a failing test
+  print one), so `quality_mutate_file` hands it the test command through
+  `quality_ascii_output`, which keeps the exit status and cuts the output to
+  printable ASCII; regression suite
+  `python3 .github/tests/test_mutate_ascii_output.py`.
+  → the header comment in `.mise/tasks/go/mutate`; regression suite
+  `python3 .github/tests/test_go_mutate_root.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
