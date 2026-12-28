@@ -161,6 +161,8 @@ jobs:
                   state = "只有部分結果" if text else "沒有結果"
                   problems.append(f"[{name}]({job['html_url']})：{job['conclusion']}，{state}")
 
+          # Every shard of a Go scan reads every waiver, so each reports a stale one.
+          problems = list(dict.fromkeys(problems))
           findings = len(crap) + sum(map(len, survivors.values())) + len(problems)
 
 

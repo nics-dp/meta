@@ -1,97 +1,85 @@
 #!/usr/bin/env bash
-#MISE description="Mutation testing (mutator) for the Go files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
+#MISE description="Mutation testing (gremlins) for the Go files a pull request adds or modifies; fails on any surviving mutant no in-source waiver covers"
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
-#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#MISE tools={"aqua:astral-sh/uv"="0.13.1", "go:github.com/go-gremlins/gremlins/cmd/gremlins"="v0.10.1-0.20261226075328-d1a387a45bb1"}
 #USAGE arg "[files]" var=#true var_min=0 help="Go source files to mutate (default: the pull request's added or modified files)"
 #USAGE flag "--all" help="Mutate every Go source file, not only a pull request's changes"
-#USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
+#USAGE flag "--shard <shard>" help="Test only this share of the mutants, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
-# Each mutant is judged by the tests of its own package, of its ancestor
-# packages and of the mirrored package under test/ (the nearest test/<ancestor>
-# when the package has no mirror of its own), else every test directory a
-# ...-pattern expands to (lib/quality-tools quality_go_package_tests,
-# quality_go_test_command, quality_go_expand_tests), with coverage from
-# go:test's run so uncovered lines are reported, not mutated. A surviving
-# mutant (mutator exit 3) or a failing baseline (exit 2) fails the atom, except
-# a survivor waived on its own line by a `mutate:equivalent` comment; a stale
-# or malformed waiver fails it too (lib/mutate-waive.py). Outside a pull
-# request, with no files named and no --all, there is nothing to mutate. --all
-# takes hours on a large module: run it sharded, on a schedule.
+# gremlins is pinned to a commit of its main branch: --shard landed there on
+# 2026-12-22 and no release has it yet (v0.10.2 does not). Move to a tag at
+# the first release that lists --shard, v0.11.0 by its milestone; renovate.json
+# offers nothing older.
 #
-# Every test run mutator starts (the baseline and each mutant) runs under a
-# memory cap of its own where the host allows one, so a mutant whose tests
-# allocate without bound is killed instead of taking the runner down
-# (QUALITY_MUTATE_MEMORY_MAX; lib/quality-tools quality_memory_cap_setup).
-# go:test's coverage run is not capped.
+# gremlins runs the project's tests once for coverage, which is also the
+# baseline (a failing test stops the module, and no mutant is judged), then
+# maps which test reaches which line and runs only those against a mutant,
+# whatever package they are in (--cross-package). --schemata builds each test
+# binary once with every mutant in it instead of once per mutant. A mutant
+# whose tests run past their timeout counts as killed. One gremlins could not
+# judge (its log says why) fails the atom as an UNREADABLE line instead of
+# passing as killed.
 #
-# mutator builds each file's mutants in worker directories of a fresh run
-# directory (target/mutation-workers/run-<uuid>), and the go command keys a
-# package's build on its directory unless -trimpath is set, so no build a
-# worker puts in GOCACHE is ever found again. In the shared cache those builds
-# add up file after file (a full build of the module per worker per file, then
-# the mutated package and its dependents per mutant) until the disk is full.
-# Each file therefore runs with a GOCACHE of its own, removed once the file is
-# done. The private cache starts as hard links to the shared one (a clone
-# where hard links are not available), so the standard library and the
-# coverage run's builds are not compiled again and take no extra disk; only
-# what the file's own runs add is removed with it. -trimpath would let the
-# builds share one cache, but it changes what runtime.Caller reports, and
-# tests that find their files through it would fail.
+# A surviving mutant fails the atom, except one waived on its own line by a
+# `mutate:equivalent` comment; a stale or malformed waiver fails it too
+# (lib/gremlins-sites.py, lib/mutate-waive.py). Outside a pull request, with no
+# files named and no --all, there is nothing to mutate.
 #
-# --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
-# (lib/quality-tools quality_shard_files), named or listed alike, so n jobs
-# split one pull request's files between them. Each shard still writes the
-# whole module's coverage, because any test may cover any file, and its summary
-# and exit status cover its own files only; a shard left with no file passes.
+# gremlins takes whole directories, so the files that are not wanted (test
+# helpers and mocks under test/, and with named files all the others) are
+# excluded by name. Each nested module holding a wanted file is a run of its
+# own, from its directory.
 #
-# Run from a project directory below its module's go.mod (a monorepo), mutator
-# gets the module root as --root: its workers copy go.mod from the project
-# root, and it names coverage rows through the nearest go.mod at or below that
-# root, so from the project directory every worker build would resolve imports
-# to the unmutated tree and no coverage row would match (every site reported
-# uncovered, the atom green). Each file is then passed under the project
-# directory, the test command starts with `cd <project directory>`, and the
-# coverage go:test writes there is one of the <dir>/target/coverage/go profiles
-# mutator reads from the root. mutator reads those only one or two levels below
-# the root, so a file whose profile would sit deeper (the project directory, or
-# the nested module holding the file) stops the atom instead of passing with
-# every site uncovered; a deep nested module no file is in does not. The root's
-# own profiles are set
-# aside with this directory's; another project's profile is not (its own atom
-# may be running), and mutator merges it into this run's coverage.
+# --shard k/n is gremlins' own split, by a hash of each mutant, so one file's
+# mutants spread over the shards. Every shard still runs the coverage and maps
+# the tests of the whole project. A waiver of a mutant another shard has must
+# not read as stale, so a shard with waivers lists all mutants once more.
 
 set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/go-env"
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/quality-tools"
+lib=$(cd "$(dirname "$0")/../lib" && pwd -P)
 
 # shellcheck disable=SC2154
 quality_shard_parse go:mutate "${usage_shard:-}" || exit 2
 
-# mutator runs each mutant in a worker directory under target/mutation-workers.
-# An active go.work lists the module's real directory, not the worker's, so
-# every worker build fails, and mutator counts any failing test run as a
-# killed mutant: under a workspace the atom would pass without testing one.
-gowork=$(go env GOWORK)
-if [ -n "$gowork" ] && [ "$gowork" != "off" ]; then
-  echo "go:mutate: a Go workspace is active ($gowork); run with GOWORK=off" >&2
-  exit 2
+limits=()
+# shellcheck disable=SC2153 # both set by quality_shard_parse
+[ -z "$QUALITY_SHARD" ] || limits+=(--shard "$((QUALITY_SHARD_K + 1))/$QUALITY_SHARD_N")
+if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
+  if ! [[ "$QUALITY_MUTATE_MAX_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "go:mutate: QUALITY_MUTATE_MAX_WORKERS=$QUALITY_MUTATE_MAX_WORKERS is not a positive integer" >&2
+    exit 2
+  fi
+  limits+=(--workers "$QUALITY_MUTATE_MAX_WORKERS")
+fi
+# gremlins polls each test run's memory instead of putting it in a cgroup, so
+# the cap also holds where there is none.
+memory=${QUALITY_MUTATE_MEMORY_MAX:-3G}
+if [ "$memory" != off ]; then
+  if ! [[ "$memory" =~ ^[1-9][0-9]*[KMG]?$ ]]; then
+    echo "go:mutate: QUALITY_MUTATE_MEMORY_MAX=$memory is neither a size such as 4G nor off" >&2
+    exit 2
+  fi
+  case "$memory" in *K) memory=$((${memory%K} * 1024)) ;; esac
+  limits+=(--test-memory-limit "$memory")
 fi
 
-mutate_root=""
-mutate_prefix=""
-gomod=$(go env GOMOD 2>/dev/null || true)
-if [ -n "$gomod" ] && [ "$gomod" != /dev/null ]; then
-  modroot=$(cd "$(dirname "$gomod")" && pwd -P)
-  here=$(pwd -P)
-  if [ "$here" != "$modroot" ]; then
-    mutate_root=$modroot
-    mutate_prefix=${here#"$modroot"/}
-  fi
+gomod=$(go env GOMOD)
+if [ -z "$gomod" ] || [ "$gomod" = /dev/null ]; then
+  echo "go:mutate: no go.mod here or above" >&2
+  exit 2
 fi
+here=$(pwd -P)
+modroot=$(cd "$(dirname "$gomod")" && pwd -P)
+# This directory from the module root, with a trailing slash; empty at the root.
+prefix=${here#"$modroot"}
+prefix=${prefix#/}
+prefix=${prefix:+$prefix/}
 
 files=()
 # shellcheck disable=SC2154
@@ -118,97 +106,144 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
-if [ -n "$mutate_root" ]; then
-  # Each file is renamed relative to this directory through the filesystem,
-  # so x//y, x/./y, ../<project>/x or an absolute path compares and reaches
-  # mutator as its plain form; a file outside this directory stops the atom.
-  norm=()
-  for f in "${files[@]}"; do
-    # lib/quality-tools unsets CDPATH; -- keeps a leading - in a name from
-    # reading as an option.
-    dir=$(cd -- "$(dirname -- "$f")" 2>/dev/null && pwd -P) || {
-      echo "go:mutate: $f: no such directory" >&2
-      exit 2
-    }
-    abs=$dir/$(basename -- "$f")
-    case "$abs" in
-      "$here"/*) norm+=("${abs#"$here"/}") ;;
-      *)
-        echo "go:mutate: $f is outside the project directory $here" >&2
-        exit 2 ;;
-    esac
-  done
-  files=("${norm[@]}")
-fi
-
-# A file's coverage lands in the profile of the nearest tracked go.mod
-# holding it below this directory, else in this directory's own.
-modules=$(git -c core.quotePath=false ls-files -- '*/go.mod')
+# Each file is renamed relative to this directory through the filesystem, so
+# x//y, x/./y, ../<project>/x or an absolute path all compare as its plain
+# form; a file outside this directory stops the atom.
+norm=()
 for f in "${files[@]}"; do
-  cov=""
-  while IFS= read -r m; do
-    [ -n "$m" ] || continue
-    d=$(dirname -- "$m")
-    case "$f" in
-      "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
-    esac
-  done <<< "$modules"
-  p=$mutate_prefix${cov:+${mutate_prefix:+/}$cov}
-  case "$p" in
-    */*/*)
-      echo "go:mutate: $f has its coverage in $p, more than two levels below the module root ${mutate_root:-$PWD}; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
+  # lib/quality-tools unsets CDPATH; -- keeps a leading - in a name from
+  # reading as an option.
+  dir=$(cd -- "$(dirname -- "$f")" 2>/dev/null && pwd -P) || {
+    echo "go:mutate: $f: no such directory" >&2
+    exit 2
+  }
+  abs=$dir/$(basename -- "$f")
+  case "$abs" in
+    "$here"/*) norm+=("${abs#"$here"/}") ;;
+    *)
+      echo "go:mutate: $f is outside the project directory $here" >&2
       exit 2 ;;
   esac
 done
+files=("${norm[@]}")
 
-# Every named file was checked above, so a bad name fails each shard alike.
-quality_shard_files go:mutate || exit 2
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "go:mutate: shard $QUALITY_SHARD has no Go source file to mutate"
-  exit 0
-fi
+work=$(mktemp -d)
+report=$work/report.txt
+logs=$work/logs
+mkdir "$logs"
+: > "$report"
+trap 'rm -rf -- "$work"' EXIT
+failed=0
 
-report=$(mktemp)
-mutate_cache=""
-trap 'rm -f "$report"; [ -z "$mutate_cache" ] || rm -rf -- "$mutate_cache"; quality_memory_cap_teardown go:mutate; quality_restore; quality_unlock' EXIT
-quality_memory_cap_setup go:mutate || exit 2
-quality_lock
-quality_go_profiles_aside "$mutate_root"
-quality_go_coverage
-shared_cache=$(go env GOCACHE) || { echo "go:mutate: go env GOCACHE failed" >&2; exit 2; }
+# mutate_module <dir> <-mod> <coverpkg> <file>...: test the mutants of the
+# files, all of the module at <dir> (`.`, this directory's own, or a nested
+# one), and write their site logs. Files are named from this directory.
+mutate_module() {
+  local dir=$1 mod=$2 cover=$3 label root path name out status=0 judged=0 f run all=()
+  shift 3
+  if [ "$dir" = . ]; then
+    label="" root=$modroot path=$prefix
+  else
+    label=$prefix$dir/ root=$here/$dir path=""
+  fi
+  name=$(awk '/^module / { print $2; exit }' "$root/go.mod")${path:+/${path%/}}
+  out=$(mktemp -d "$work/run.XXXXXX")
+  run=(--schemata --cross-package --fail-on= "--tags=$GO_TEST_TAGS" "--coverpkg=$cover")
+  # -E takes regular expressions on the path from the module root.
+  while IFS= read -r f; do
+    run+=(-E "$f")
+  done < <(cd "$dir" && LC_ALL=C comm -13 \
+    <(printf '%s\n' "${@#"$dir"/}" | LC_ALL=C sort -u) \
+    <(git -c core.quotePath=false ls-files -co -- '*.go' ':(exclude)*_test.go' ':(exclude,glob)**/vendor/**' | LC_ALL=C sort -u) \
+    | sed -e "s|^|$path|" -e 's/[][\\.*^$+?(){}|]/\\&/g' -e 's/.*/^&$/')
 
-skipped=0
-for f in "${files[@]}"; do
-  # mutator links a package's non-Go files into each worker as symlinks, and
-  # //go:embed refuses a symlink ("cannot embed irregular file"), so every
-  # worker build of such a package fails and mutator would count each mutant
-  # as killed. Those files are reported as not mutated instead of passing.
-  if grep -qsE '^[[:space:]]*//go:embed' -- "$(dirname -- "$f")"/*.go; then
-    echo "==> $f: SKIPPED (package uses //go:embed; mutator workers cannot build it)"
-    echo "== $f SKIPPED: package uses //go:embed, which mutator's symlinked workers cannot build" >> "$report"
-    skipped=$((skipped + 1))
+  echo "==> $name: $# file(s)"
+  mutate_gremlins "$root" "$mod" "${run[@]}" ${limits[@]+"${limits[@]}"} \
+    --coverage-profile-out "$out/coverage" -o "$out/report.json" "./$path" || status=$?
+  # The report of a waiver whose mutant another shard has comes from a list of
+  # every mutant; the coverage is this shard's, so no test runs again.
+  if [ "$status" -eq 0 ] && [ -n "$QUALITY_SHARD" ] && grep -qF 'mutate:equivalent' -- "$@"; then
+    all=("$out/all.json")
+    mutate_gremlins "$root" "$mod" "${run[@]}" --dry-run --test-selection=false --silent \
+      --coverage-profile "$out/coverage" -o "$out/all.json" "./$path" || status=$?
+  fi
+  # 19: no mutant that ran got a verdict; the report says why for each.
+  if [ -s "$out/report.json" ] && { [ "$status" -le 1 ] || [ "$status" -eq 19 ]; }; then
+    uvx --quiet --python "$QUALITY_PYTHON" python "$lib/gremlins-sites.py" \
+      "$out/report.json" "$root" "$logs" "$label" ${all[@]+"${all[@]}"} > "$out/sites.txt" || judged=$?
+    cat "$out/sites.txt"
+    [ "$judged" -eq 0 ] && [ "$status" -ne 1 ] && return 0
+    if [ "$judged" -eq 2 ]; then
+      { echo "== $name (exit 2)"; cat "$out/sites.txt"; } >> "$report"
+      QUALITY_MUTATE_WORST=2
+      return 0
+    fi
+  fi
+  echo "UNREADABLE $name: gremlins exited $status without a verdict; see the job log" | tee -a "$report"
+  failed=1
+}
+
+# mutate_gremlins <module root> <-mod> <argument>...
+mutate_gremlins() (
+  cd "$1"
+  GOFLAGS="$(go env GOFLAGS) -mod=$2"
+  export GOFLAGS
+  shift 2
+  gremlins unleash "$@"
+)
+
+# A nested module's files are tested by its own tests, as quality_go_coverage
+# runs them. The deepest module holding a file is its module, so children come
+# before their parents.
+rest=("${files[@]}")
+while IFS= read -r m; do
+  mine=() others=()
+  for f in ${rest[@]+"${rest[@]}"}; do
+    case "$f" in
+      "$m"/*) mine+=("$f") ;;
+      *) others+=("$f") ;;
+    esac
+  done
+  rest=(${others[@]+"${others[@]}"})
+  [ "${#mine[@]}" -gt 0 ] || continue
+  if [ "${GO_TEST_NESTED:-on}" = off ]; then
+    for f in "${mine[@]}"; do
+      echo "== $f SKIPPED: in the nested module $m, and GO_TEST_NESTED=off" | tee -a "$report"
+    done
     continue
   fi
-  test_cmd=$(quality_go_test_command "$f") || { echo "go:mutate: could not build a test command for $f" >&2; exit 2; }
-  # Next to the shared cache, so the hard links stay on one filesystem.
-  mutate_cache=$(mktemp -d "$(dirname -- "$shared_cache")/go-mutate-cache.XXXXXX" 2>/dev/null || mktemp -d) ||
-    { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
-  if [ -d "$shared_cache" ]; then
-    cp -al "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
-      cp -cR "$shared_cache/." "$mutate_cache/" 2>/dev/null ||
-      { rm -rf -- "$mutate_cache" && mkdir -- "$mutate_cache"; } ||
-      { echo "go:mutate: could not create a build cache for $f" >&2; exit 2; }
+  GOWORK=off mutate_module "$m" "$(quality_go_nested_mod "$m")" ./... "${mine[@]}"
+done < <(git -c core.quotePath=false ls-files -- '*/go.mod' | sed 's|/go\.mod$||' | LC_ALL=C sort -r)
+
+if [ "${#rest[@]}" -gt 0 ]; then
+  # A relative pattern is relative to this directory; gremlins runs go test
+  # from the module root.
+  cover=$(printf '%s' "${GO_COVERPKG:-}" | tr ',' '\n' | sed "s|^\./|./$prefix|" | paste -sd, -)
+  mutate_module . "$GO_TEST_MOD" "$cover" "${rest[@]}"
+fi
+
+while IFS= read -r f; do
+  log=$logs/$prefix$f.log
+  if [ ! -f "$log" ]; then
+    # No mutant in this file, so a waiver in it is stale; nothing to say when
+    # its module was not judged.
+    if [ "$QUALITY_MUTATE_WORST" -eq 2 ] || [ "$failed" -ne 0 ] || ! grep -qF 'mutate:equivalent' -- "$f"; then
+      continue
+    fi
+    mkdir -p "$(dirname -- "$log")"
+    : > "$log"
   fi
-  if [ -n "$mutate_root" ]; then
-    test_cmd=$(quality_memory_cap_wrap "cd $(printf '%q' "$mutate_prefix") && $test_cmd")
-    GOCACHE=$mutate_cache quality_mutate_file "$f" "$test_cmd" "$report" "$mutate_root" "$mutate_prefix/$f"
-  else
-    GOCACHE=$mutate_cache quality_mutate_file "$f" "$(quality_memory_cap_wrap "$test_cmd")" "$report"
-  fi
-  rm -rf -- "$mutate_cache"
-  mutate_cache=""
-done
+  code=0
+  if grep '^SURVIVED' "$log"; then code=3; fi
+  quality_mutate_judge "$f" "$log" "$code" "$report"
+done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
+
+if [ -s "$logs/unjudged" ]; then
+  sed 's/^/UNREADABLE /' "$logs/unjudged" | tee -a "$report"
+  echo "go:mutate: gremlins has no verdict for $(wc -l < "$logs/unjudged" | tr -d ' ') mutant(s) (see UNREADABLE lines)" >&2
+  failed=1
+fi
 
 quality_summary "Mutation testing$(quality_shard_label)" "$report"
-[ "$skipped" -gt 0 ] && echo "go:mutate: $skipped file(s) not mutated (go:embed packages); see the summary" >&2
-quality_mutate_exit go:mutate
+quality_mutate_exit go:mutate || failed=1
+exit "$failed"

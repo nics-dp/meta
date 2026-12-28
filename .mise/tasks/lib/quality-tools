@@ -1030,8 +1030,7 @@ quality_memory_cap_teardown() {
 QUALITY_MUTATE_WORST=0
 QUALITY_MUTATE_WAIVER=0
 quality_mutate_file() {
-  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0 verdict=""
-  local logged judged waive=0 failing=0 unreadable=""
+  local file=$1 test_cmd=$2 report=$3 root=${4:-} target=${5:-$1} one code=0
   local args=(--mutate-all --use-existing-coverage)
   [ -n "$root" ] && args+=(--root "$root")
   if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
@@ -1045,6 +1044,17 @@ quality_mutate_file() {
   echo "==> $file ($test_cmd)"
   quality_mutator "${args[@]}" --test-command "$(quality_ascii_output "$test_cmd")" "$target" > "$one" 2>&1 || code=$?
   cat "$one"
+  quality_mutate_judge "$file" "$one" "$code" "$report"
+  rm -f "$one"
+}
+
+# quality_mutate_judge <file> <log> <exit> <report>: the second half of
+# quality_mutate_file, for a tool whose site log is already written: judge the
+# log and append the result to <report>. <exit> is 3 when a mutant survived, 0
+# when none did, and anything else for a run that judged no mutant.
+quality_mutate_judge() {
+  local file=$1 one=$2 code=$3 report=$4 verdict=""
+  local logged judged waive=0 failing=0 unreadable=""
   if [ "$code" -eq 0 ] || [ "$code" -eq 3 ]; then
     verdict=$(quality_mutate_waive "$file" "$one") || waive=$?
     logged=$(grep -c '^SURVIVED' "$one" || true)
@@ -1057,7 +1067,7 @@ quality_mutate_file() {
       unreadable="the waiver pass failed (exit $waive)"
       QUALITY_MUTATE_WAIVER=1
     elif [ "$logged" -ne "$judged" ] || { [ "$code" -eq 3 ] && [ "$logged" -eq 0 ]; }; then
-      unreadable="mutator reported a surviving mutant the waiver pass could not read"
+      unreadable="the log has a surviving mutant the waiver pass could not read"
       code=3
     elif quality_has_line "$verdict" SURVIVED; then
       code=3
@@ -1074,7 +1084,7 @@ quality_mutate_file() {
     if quality_has_line "$verdict" STALE || quality_has_line "$verdict" MALFORMED; then
       QUALITY_MUTATE_WAIVER=1
     fi
-    # The SURVIVED lines are already in mutator's output above.
+    # The caller has printed the SURVIVED lines.
     printf '%s\n' "$verdict" | grep -vE '^(SURVIVED|$)' || true
     # A NOTICE does not fail, and a log line is easy to miss: a waiver on a
     # mutant the tests kill today waives it the day they stop killing it.
@@ -1091,7 +1101,6 @@ quality_mutate_file() {
   # After every file: a run that hits the job timeout still leaves the files it
   # finished, without the title line of a finished report.
   [ -z "${QUALITY_REPORT:-}" ] || cp "$report" "$QUALITY_REPORT"
-  rm -f "$one"
   [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
   return 0
 }

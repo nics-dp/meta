@@ -228,23 +228,6 @@ class AtomShardTest(unittest.TestCase):
         return files
 
     @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
-    def test_go_mutate_hands_mutator_its_share(self):
-        files = self.go_module(["internal/c", "internal/a", "internal/b"])
-        self.run_atom("go/mutate", usage_files=" ".join(files), usage_shard="1/2")
-        self.assertEqual(self.mutated(), ["internal/b/b.go"])
-        self.assertIn("Mutation testing (shard 1/2)", self.summary.read_text())
-        self.assertTrue((self.repo / "target/coverage/go/coverage.out").is_file(),
-                        "a shard still writes the whole module's coverage")
-
-    @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
-    def test_go_mutate_empty_shard_passes_without_tests(self):
-        files = self.go_module(["internal/a"])
-        r = self.run_atom("go/mutate", usage_files=" ".join(files), usage_shard="1/2")
-        self.assertIn("shard 1/2 has no Go source file to mutate", r.stdout)
-        self.assertEqual(self.calls(), [])
-        self.assertFalse((self.repo / "target/coverage/go").exists(), "no coverage run")
-
-    @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
     def test_go_crap_scores_its_share_of_every_file(self):
         self.go_module(["internal/c", "internal/a", "internal/b"])
         self.run_atom("go/crap", usage_all="true", usage_shard="0/2")
@@ -350,11 +333,6 @@ class AtomShardTest(unittest.TestCase):
         self.node_project()
         self.run_atom("node/mutate", **pr)
         self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
-        if HAVE_GO:
-            self.log.unlink()
-            self.go_module(["internal/c", "internal/a", "internal/b"])
-            self.run_atom("go/mutate", **pr)
-            self.assertEqual(self.mutated(), ["internal/a/a.go", "internal/c/c.go"])
 
     def test_every_atom_declares_the_flag(self):
         # The cases above set usage_shard directly; mise sets it only for a

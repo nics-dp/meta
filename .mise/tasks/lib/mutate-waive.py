@@ -43,6 +43,12 @@ Printed, one line each:
 When a mutation's unwaived sites are some killed and some not covered, it is
 STALE, whatever order the log lists them in.
 
+A site the log has as ELSEWHERE (another shard tests it) or ERRORED (the tool
+has no verdict for it) uses up one of its waivers without a line here: nothing
+shows that waiver is stale. The log then lists a line's sites in column order,
+so every shard gives the same sites the waivers of a mutation named fewer
+times than the line has it.
+
 Sites are matched by line number alone: the log names the file from mutator's
 root, <source> from the working directory, and one call covers one file. The
 log is split at newlines only, as the caller's own count of its SURVIVED lines
@@ -149,7 +155,10 @@ def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[lis
             continue
         status, where, line, description = site.group(1), site.group(2), int(site.group(3)), site.group(4) or ""
         pair = (line, description)
-        if status != "SURVIVED":
+        if status in ("ELSEWHERE", "ERRORED"):
+            if unused.get(pair, 0) > 0:
+                unused[pair] -= 1
+        elif status != "SURVIVED":
             if pair in unused:
                 not_survived.setdefault(pair, Counter())[status] += 1
         elif unused.get(pair, 0) > 0:
