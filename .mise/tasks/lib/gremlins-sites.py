@@ -22,7 +22,9 @@ waiver names it, and the log ends with a Total line.
                or go over the memory limit whatever the mutant
     ELSEWHERE  the mutant is another shard's. Only for a file that holds a
                waiver, from <all.json>, a dry run of the whole module: without
-               it a waiver would read as stale in every shard but one
+               it a waiver would read as stale in every shard but one. One no
+               test reaches is UNCOVERED here too, as its waiver is stale
+               whichever shard has it, but only its own shard's Total counts it
 
 A mutant that was not run by design (a //nomutant directive, a mutant that
 does not compile) is left out. <logs>/unjudged gets one line per ERRORED
@@ -108,12 +110,13 @@ def main(argv):
     if len(argv) == 6:
         for file, mutant in mutations(json.loads(Path(argv[5]).read_text())):
             if mutant["id"] not in mine and mutant["status"] not in UNTESTED and b"mutate:equivalent" in source(file):
-                sites[file].append((mutant["line"], mutant["column"], "ELSEWHERE", mutant))
+                status = "UNCOVERED" if mutant["status"] == "NOT COVERED" else "ELSEWHERE"
+                sites[file].append((mutant["line"], mutant["column"], status, mutant))
 
     unjudged = []
     for file, found in sites.items():
         lines = source(file).split(b"\n")
-        count = Counter(status for _, _, status, _ in found)
+        count = Counter(status for _, _, status, mutant in found if mutant["id"] in mine)
         out = []
         # The ID last, so every shard lists two mutants of one place alike.
         for line, _, status, mutant in sorted(found, key=lambda site: (*site[:2], site[3]["id"])):

@@ -242,6 +242,16 @@ class GoMutateTest(unittest.TestCase):
         self.run_atom(usage_shard="0/2", answers={"repo": {"report": report(mutant(**second, status="LIVED")), "all": every}})
         self.run_atom(answers={"repo": {"report": report(mutant(**first, status="KILLED"), mutant(**second, status="LIVED"))}})
 
+    def test_uncovered_sites_leave_a_waiver_stale_in_every_shard(self):
+        self.write("a.go", 'package a\n\nvar x = a + b + c //mutate:equivalent "+ -> -" b is zero\n')
+        sites = [mutant(3, c, 1, "ARITHMETIC_BASE", "NOT COVERED", file="a.go", n=n) for c, n in ((11, 1), (15, 2))]
+        for own in sites:
+            with self.subTest(own=own["id"]):
+                self.run_atom(expect=1, usage_shard="0/2",
+                              answers={"repo": {"report": report(own), "all": report(*sites)}})
+                self.assertIn("STALE ", self.out.read_text())
+                self.assertRegex(self.out.read_text(), r"\nTotal +0 +0 +1 +1 +n/a\n")
+
     def test_failing_tests_are_a_baseline_failure_not_kills(self):
         self.write("internal/calc/calc.go", CALC)
         out = self.run_atom(expect=1, answers={"repo": {

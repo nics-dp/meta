@@ -179,6 +179,15 @@ class QualityReportTests(unittest.TestCase):
         self.assertNotIn("`Old`", body)
         self.assertIn("沒有結果", body)
 
+    def test_shards_share_a_stale_waiver_but_projects_do_not(self):
+        jobs = [f"{project} Mutation {k}/2" for project in ("Backend", "CLI") for k in range(2)]
+        for name in jobs:
+            self.upload(name, mutation('STALE     a.go:4 "> -> >=": no site', "Total 1 0 0 1"))
+        findings, body = self.build(*((name, "failure") for name in jobs))
+        self.assertEqual(findings, 2)
+        self.assertEqual(body.count("STALE "), 2)
+        self.assertNotIn("只有部分結果", body)
+
     def test_skipped_files_are_listed_but_are_not_findings(self):
         self.upload("Go Mutation", mutation("== web/embed.go SKIPPED: package uses //go:embed", "Total 0 0 0 0"))
         findings, body = self.build(("Go Mutation", "success"))
