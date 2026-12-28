@@ -213,7 +213,8 @@ before changing any of these; the mechanism is in the code, the history in
   kill: a mutant without a verdict (over `QUALITY_MUTATE_MEMORY_MAX`, or tests
   that failed before they reached it) fails the atom as an UNREADABLE line.
   The coverage run is the baseline and covers the whole project directory, not
-  `GO_TEST_PATHS`.
+  `GO_TEST_PATHS` and `GO_COVERPKG`: a package left out would have its mutants
+  reported as reached by no test.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate.py`.
 - mutator decodes each test run's output as strict UTF-8 and crashes on any

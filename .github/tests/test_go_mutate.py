@@ -48,7 +48,7 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 with open(os.environ["STUB_CALLS"], "a") as f:
-    f.write(json.dumps({"cwd": os.getcwd(), "args": args, "goflags": os.environ["GOFLAGS"], "gowork": os.environ.get("GOWORK")}) + "\\n")
+    f.write(json.dumps({"cwd": os.getcwd(), "args": args, "goflags": os.environ["GOFLAGS"], "cgo": os.environ["CGO_ENABLED"], "gowork": os.environ.get("GOWORK")}) + "\\n")
 answer = json.loads(os.environ["STUB_ANSWERS"]).get(os.path.basename(os.getcwd()), {})
 report = answer.get("all" if "--dry-run" in args else "report")
 if report is not None:
@@ -134,11 +134,15 @@ class GoMutateTest(unittest.TestCase):
         for f in ("backend/internal/a.go", "backend/internal/a(1)+b.go", "backend/test/helper/h.go", "cli/c.go"):
             self.write(f)
         self.write("backend/internal/a_test.go")
-        self.run_atom("backend", GO_COVERPKG="./internal/...,ex.com/m/pkg/...", GO_TEST_TAGS="test,slow")
+        # Neither a narrower GO_COVERPKG nor cgo turned off for the project may
+        # leave a package out: its mutants would read as reached by no test, or
+        # the module could not be listed.
+        self.run_atom("backend", GO_COVERPKG="ex.com/m/backend/internal/...", GO_TEST_TAGS="test,slow", CGO_ENABLED="0")
         [call] = self.calls()
         self.assertEqual(call["cwd"], str(self.repo))
         self.assertEqual(call["args"][-1], "./backend/")
-        self.assertIn("--coverpkg=./backend/internal/...,ex.com/m/pkg/...", call["args"])
+        self.assertIn("--coverpkg=./backend/...", call["args"])
+        self.assertEqual(call["cgo"], "1")
         self.assertIn("--tags=test,slow", call["args"])
         self.assertEqual(call["goflags"].split(), ["-mod=mod"])
         self.assertEqual(self.mutated(call, ["backend/internal/a.go", "backend/internal/a(1)+b.go", "backend/test/helper/h.go"]),
@@ -162,9 +166,11 @@ class GoMutateTest(unittest.TestCase):
         for m in ("tools/gen", "tools/gen/deep/er"):
             self.write(f"{m}/go.mod", "module ex.com/n\n\ngo 1.21\n")
         answers = {k: {"report": report()} for k in ("repo", "gen", "er")}
-        self.run_atom(answers=answers, GOWORK="", GO_COVERPKG="./...")
+        self.run_atom(answers=answers, GOWORK="", CGO_ENABLED="0")
         self.assertEqual([Path(c["cwd"]).name for c in self.calls()], ["er", "gen", "repo"])
         self.assertEqual([c["gowork"] for c in self.calls()], ["off", "off", ""])
+        self.assertEqual({(c["cgo"], a) for c in self.calls() for a in c["args"] if a.startswith("--coverpkg")},
+                         {("0", "--coverpkg=./...")})
         self.assertEqual(self.mutated(self.calls()[1], ["g.go", "deep/er/d.go"]), ["g.go"])
         out = self.run_atom(answers=answers, GO_TEST_NESTED="off")
         self.assertEqual([Path(c["cwd"]).name for c in self.calls()], ["repo"])

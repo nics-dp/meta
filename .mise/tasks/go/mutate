@@ -80,6 +80,9 @@ modroot=$(cd "$(dirname "$gomod")" && pwd -P)
 prefix=${here#"$modroot"}
 prefix=${prefix#/}
 prefix=${prefix:+$prefix/}
+# --cross-package lists every package of the module, and one of another project
+# in it may need cgo to be listed at all (duckdb), whatever this one builds with.
+[ -z "$prefix" ] || export CGO_ENABLED=1
 
 files=()
 # shellcheck disable=SC2154
@@ -135,12 +138,12 @@ mkdir "$logs"
 trap 'rm -rf -- "$work"' EXIT
 failed=0
 
-# mutate_module <dir> <-mod> <coverpkg> <file>...: test the mutants of the
-# files, all of the module at <dir> (`.`, this directory's own, or a nested
-# one), and write their site logs. Files are named from this directory.
+# mutate_module <dir> <-mod> <file>...: test the mutants of the files, all of
+# the module at <dir> (`.`, this directory's own, or a nested one), and write
+# their site logs. Files are named from this directory.
 mutate_module() {
-  local dir=$1 mod=$2 cover=$3 label root path name out status=0 judged=0 f run all=()
-  shift 3
+  local dir=$1 mod=$2 label root path name out status=0 judged=0 f run all=()
+  shift 2
   if [ "$dir" = . ]; then
     label="" root=$modroot path=$prefix
   else
@@ -148,7 +151,9 @@ mutate_module() {
   fi
   name=$(awk '/^module / { print $2; exit }' "$root/go.mod")${path:+/${path%/}}
   out=$(mktemp -d "$work/run.XXXXXX")
-  run=(--schemata --cross-package --fail-on= "--tags=$GO_TEST_TAGS" "--coverpkg=$cover")
+  # Coverage of every package with a mutant, not GO_COVERPKG: a package outside
+  # the pattern would have all its mutants reported as reached by no test.
+  run=(--schemata --cross-package --fail-on= "--tags=$GO_TEST_TAGS" "--coverpkg=./$path...")
   # -E takes regular expressions on the path from the module root.
   while IFS= read -r f; do
     run+=(-E "$f")
@@ -212,14 +217,11 @@ while IFS= read -r m; do
     done
     continue
   fi
-  GOWORK=off mutate_module "$m" "$(quality_go_nested_mod "$m")" ./... "${mine[@]}"
+  GOWORK=off mutate_module "$m" "$(quality_go_nested_mod "$m")" "${mine[@]}"
 done < <(git -c core.quotePath=false ls-files -- '*/go.mod' | sed 's|/go\.mod$||' | LC_ALL=C sort -r)
 
 if [ "${#rest[@]}" -gt 0 ]; then
-  # A relative pattern is relative to this directory; gremlins runs go test
-  # from the module root.
-  cover=$(printf '%s' "${GO_COVERPKG:-}" | tr ',' '\n' | sed "s|^\./|./$prefix|" | paste -sd, -)
-  mutate_module . "$GO_TEST_MOD" "$cover" "${rest[@]}"
+  mutate_module . "$GO_TEST_MOD" "${rest[@]}"
 fi
 
 while IFS= read -r f; do
