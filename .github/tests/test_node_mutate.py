@@ -39,7 +39,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({ plugins: [vue()] })
 """
 VUE = """<script setup lang="ts">
-import { defineProps, ref } from 'vue'
+import { defineEmits } from 'vue'
 const props = withDefaults(defineProps<{ kind?: string }>(), { kind: 'plain' })
 const emit = defineEmits(['pick'])
 const open = defineModel<boolean>('open', { default: false })
