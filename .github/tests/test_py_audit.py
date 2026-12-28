@@ -1,9 +1,9 @@
 """Run the py:audit atom against a stub pip-audit that replays a canned report.
 
 Run with: python3 .github/tests/test_py_audit.py
-The stub writes the canned JSON report when asked for one, fails the plain audit
-when told to and records the arguments of every other call, so each case asserts
-what gets ignored.
+The stub writes the canned JSON report when asked for one and records the
+arguments of every other call, so each case asserts what gets ignored. The plain
+audit and the one with ignores exit with the codes the case sets.
 """
 
 import json
@@ -26,7 +26,8 @@ if [ "$2" = --format ]; then
   exit 1
 fi
 echo "$*" >> "$STUB_ARGS"
-[ "$#" -gt 1 ] || exit "$STUB_RC"
+[ "$#" -gt 1 ] && exit "$STUB_IGNORED_RC"
+exit "$STUB_RC"
 """
 
 
@@ -39,7 +40,7 @@ def vuln(id, fix_versions, aliases=()):
     }
 
 
-def run_atom(report, rc=1):
+def run_atom(report, rc=1, ignored_rc=0):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "runner").write_text(STUB)
@@ -51,6 +52,7 @@ def run_atom(report, rc=1):
             STUB_PYTHON=sys.executable,
             STUB_REPORT=str(tmp / "report"),
             STUB_RC=str(rc),
+            STUB_IGNORED_RC=str(ignored_rc),
             STUB_ARGS=str(tmp / "args"),
         )
         result = subprocess.run(
@@ -72,18 +74,28 @@ def report(*packages):
 
 
 class PyAuditTests(unittest.TestCase):
-    def test_ignores_only_advisories_without_a_fix(self):
+    def test_passes_when_no_advisory_has_a_fix(self):
         result, calls = run_atom(
-            report(
-                ("pillow", [vuln("CVE-2026-137940", [], ["GHSA-rr9w-vmjp-9cg9"])]),
-                ("filelock", [vuln("CVE-2026-144352", ["4.3.0"])]),
-            )
+            report(("pillow", [vuln("CVE-2026-137940", [], ["GHSA-rr9w-vmjp-9cg9"])]))
         )
         self.assertEqual(
             calls, ["pip-audit", "pip-audit --ignore-vuln CVE-2026-137940"]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("::warning::no published fix for CVE-2026-137940", result.stdout)
+
+    def test_fails_on_an_advisory_with_a_fix_beside_one_without(self):
+        result, calls = run_atom(
+            report(
+                ("pillow", [vuln("CVE-2026-137940", [])]),
+                ("filelock", [vuln("CVE-2026-144352", ["4.3.0"])]),
+            ),
+            ignored_rc=1,
+        )
+        self.assertEqual(
+            calls, ["pip-audit", "pip-audit --ignore-vuln CVE-2026-137940"]
+        )
+        self.assertEqual(result.returncode, 1)
 
     def test_id_with_a_fix_in_another_package_still_gates(self):
         result, calls = run_atom(
