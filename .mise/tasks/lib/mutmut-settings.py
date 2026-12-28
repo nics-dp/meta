@@ -6,6 +6,7 @@
 What the project sets in a [tool.mutmut] of its own stays, such as
 disable_mutation_types, except for the settings below.
 """
+import importlib.util
 import json
 import re
 import sys
@@ -27,6 +28,9 @@ settings = tomllib.loads(text).get("tool", {}).get("mutmut-project", {}) | {
     "pytest_add_cli_args_test_selection": [tests],
     "only_mutate": files,
 }
+if importlib.util.find_spec("pytest_benchmark"):
+    # Once is enough to notice a mutant; a benchmark repeats itself for seconds.
+    settings["pytest_add_cli_args"] = [*settings.get("pytest_add_cli_args", []), "--benchmark-disable"]
 # JSON writes strings, numbers, booleans and lists the way TOML does.
 rows = "".join(f"{key} = {json.dumps(value)}\n" for key, value in settings.items())
 path.write_text(f"{text.rstrip()}\n\n[tool.mutmut]\n{rows}", encoding="utf-8")

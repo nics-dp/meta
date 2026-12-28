@@ -269,11 +269,14 @@ class PyMutateTest(unittest.TestCase):
             '  [tool . "mutmut"]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
         )
         (self.repo / "pyproject.toml").write_text(before)
+        plugins = self.tmp / "plugins"
+        plugins.mkdir()
+        (plugins / "pytest_benchmark.py").write_text("")
         self.mutate(
             self.ADD,
             [("add", self.ADD, [("a + b", "a - b", 1)])],
             expect=0,
-            env={"QUALITY_MUTATE_MAX_WORKERS": "3", "usage_files": "./pkg/calc.py"},
+            env={"QUALITY_MUTATE_MAX_WORKERS": "3", "usage_files": "./pkg/calc.py", "PYTHONPATH": str(plugins)},
         )
         version, call = (self.tmp / "calls").read_text().split("\n", 1)
         self.assertRegex(version, r"^mutmut==\d+\.\d+\.\d+$")
@@ -281,6 +284,7 @@ class PyMutateTest(unittest.TestCase):
         self.assertEqual(call["settings"]["only_mutate"], ["pkg/calc.py"])
         self.assertEqual(call["settings"]["disable_mutation_types"], ["string"])
         self.assertEqual(call["settings"]["source_paths"], ["."])
+        self.assertEqual(call["settings"]["pytest_add_cli_args"], ["--benchmark-disable"])
         self.assertEqual(call["settings"]["pytest_add_cli_args_test_selection"], ["tests"])
         self.assertEqual(call["args"], ["--max-children", "3"])
         # mutmut refuses a mutants_dir that is the current directory, also in a
