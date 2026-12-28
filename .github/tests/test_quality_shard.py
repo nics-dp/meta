@@ -70,7 +70,7 @@ while [ "$1" != --cwd ]; do shift; done
 mkdir -p "$2/node_modules/@stryker-mutator/core/bin"
 cat > "$2/node_modules/@stryker-mutator/core/bin/stryker.js" <<'JS'
 const fs = require('fs')
-const files = process.argv[process.argv.indexOf('--mutate') + 1].split(',')
+const files = process.env.STRYKER_FILES.split('\\n')
 for (const file of files) fs.appendFileSync(process.env.STUB_UVX_LOG, `stryker\\x1f${file}\\n`)
 fs.writeFileSync('target/stryker/mutation.json', '{"files":{}}')
 console.log(`Found ${files.length} of 9 file(s) to be mutated.`)

@@ -1,4 +1,6 @@
 export default {
+  // Every entry is a glob pattern: a [ in a file name must match itself.
+  mutate: process.env.STRYKER_FILES.split('\n').map((file) => file.replace(/[[*?(]/g, '[$&]')),
   testRunner: 'vitest',
   coverageAnalysis: 'perTest',
   allowEmpty: true,

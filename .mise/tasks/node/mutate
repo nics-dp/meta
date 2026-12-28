@@ -99,12 +99,12 @@ echo '*' > "$tool/.gitignore"
 # Without a lockfile here, the release age Renovate waits for is bun's to keep.
 bun install --cwd "$tool" --omit=peer --minimum-release-age=604800 --silent
 
-# --mutate takes glob patterns: a [ in a file name must match itself.
-mutate=$(printf '%s\n' "${files[@]}" | sed 's/[[*?(]/[&]/g' | paste -sd , -)
+STRYKER_FILES=$(printf '%s\n' "${files[@]}")
+export STRYKER_FILES
 run_stryker() {
   code=0
   "${node[@]}" "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.mjs" \
-    --mutate "$mutate" ${args[@]+"${args[@]}"} 2>&1 | tee "$log" || code=1
+    ${args[@]+"${args[@]}"} 2>&1 | tee "$log" || code=1
 }
 run_stryker
 if [ "$code" -eq 0 ] && [ ! -f "$tool/mutation.json" ]; then

@@ -15,12 +15,12 @@ const MACROS = new Set([
 ])
 const REASON = 'Vue compiler macro'
 
-// A macro is never declared or imported; a function that shares its name is.
-const isMacro = (node, scope) =>
-  node?.type === 'CallExpression' &&
-  node.callee.type === 'Identifier' &&
-  MACROS.has(node.callee.name) &&
-  !scope.hasBinding(node.callee.name, true)
+// A function that shares a macro's name is declared, or imported from elsewhere.
+function isMacro(node, scope) {
+  if (node?.type !== 'CallExpression' || !MACROS.has(node.callee.name)) return false
+  const binding = scope.getBinding(node.callee.name)
+  return !binding || binding.path.parent.source?.value === 'vue'
+}
 
 export const strykerPlugins = [
   declareValuePlugin(PluginKind.Ignore, 'vue-macros', {

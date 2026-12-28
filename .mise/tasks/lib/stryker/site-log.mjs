@@ -8,6 +8,7 @@
 // A timed-out mutant is KILLED. ERRORED is a mutant whose test run ended in an
 // error instead of a verdict. Quotes and backticks are printed as ' because a
 // waiver quotes the mutation and the issue shows it as code.
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 
@@ -46,17 +47,16 @@ function change({ location, replacement }) {
 }
 
 // A waiver names a mutation by its text, which leaves out what plain() drops:
-// different mutations on one line with the same text are numbered.
-const named = {}
-function describe(mutant) {
+// different mutations on one line with the same text get a mark made from their
+// code, which stays when the line gains another mutation.
+const sites = mutants.map((mutant) => {
   const [before, after] = change(mutant)
   const text = `${plain(before)} -> ${plain(after)}`
-  const same = (named[`${mutant.location.start.line} ${text}`] ??= [])
-  const code = JSON.stringify([before, after])
-  if (!same.includes(code)) same.push(code)
-  const nth = same.indexOf(code) + 1
-  return nth > 1 ? `${text} (${nth})` : text
-}
+  const mark = createHash('sha256').update(JSON.stringify([before, after])).digest('hex').slice(0, 6)
+  return { ...mutant, line: mutant.location.start.line, text, mark }
+})
+const describe = ({ line, text, mark }) =>
+  sites.some((other) => other.line === line && other.text === text && other.mark !== mark) ? `${text} #${mark}` : text
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 /** Why a mutant has no verdict, from the reason Stryker gives. */
@@ -69,7 +69,7 @@ function unjudged({ statusReason = 'no reason given' }) {
   return outside ? `a test file failed outside its tests: ${plain(outside[1])}` : plain(statusReason)
 }
 const without = new Map()
-for (const mutant of mutants
+for (const mutant of sites
   .filter(({ status }) => status !== 'Ignored')
   .sort((a, b) => a.location.start.line - b.location.start.line || a.location.start.column - b.location.start.column)) {
   const status = STATUS[mutant.status] ?? 'ERRORED'

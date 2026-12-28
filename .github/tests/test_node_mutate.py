@@ -39,6 +39,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({ plugins: [vue()] })
 """
 VUE = """<script setup lang="ts">
+import { defineProps, ref } from 'vue'
 const props = withDefaults(defineProps<{ kind?: string }>(), { kind: 'plain' })
 const emit = defineEmits(['pick'])
 const open = defineModel<boolean>('open', { default: false })
@@ -125,12 +126,19 @@ class SiteLogTest(unittest.TestCase):
     def test_mutations_a_waiver_must_tell_apart(self):
         lines = self.log("f('a b', 'a  b', 'a b')", mutant(1, 3, 8, "''", "Killed"),
                          mutant(1, 10, 16, "''", "Survived"), mutant(1, 18, 23, "''", "Killed"))
-        self.assertEqual([line.split(":1 ")[1] for line in lines[:-1]],
-                         ["'a b' -> ''", "'a b' -> '' (2)", "'a b' -> ''"])
+        one, two, again = [line.split(":1 ")[1] for line in lines[:-1]]
+        self.assertRegex(one, r"^'a b' -> '' #[0-9a-f]{6}$")
+        self.assertRegex(two, r"^'a b' -> '' #[0-9a-f]{6}$")
+        self.assertNotEqual(one, two)
+        self.assertEqual(one, again)
+        # Another such mutation earlier on the line does not move a waiver.
+        lines = self.log("f('a   b', 'a b', 'a  b')", mutant(1, 3, 10, "''", "Killed"),
+                         mutant(1, 12, 17, "''", "Killed"), mutant(1, 19, 25, "''", "Survived"))
+        self.assertEqual([line.split(":1 ")[1] for line in lines[1:3]], [one, two])
         long = "x" * 70
         lines = self.log(f"f('{long}1', '{long}2')", mutant(1, 3, 76, "''", "Survived"),
                          mutant(1, 78, 151, "''", "Survived"))
-        self.assertEqual([line.split("… ")[1] for line in lines[:-1]], ["-> ''", "-> '' (2)"])
+        self.assertEqual(len({line.split(":1 ")[1] for line in lines[:-1]}), 2)
 
     def test_file_without_mutants(self):
         self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
@@ -242,15 +250,18 @@ class RealRunTest(ProjectTest):
             "[ab].ts": "export const over = (n: number) => n > 1\n",
             "old.cjs": "module.exports = { over: (n) => n > 1 }\n",
             "named.ts": "const defineModel = (n: number) => n\nexport const four = defineModel(2 + 2)\n",
+            "c,b.ts": "export const comma = (n: number) => n > 1\n",
             "lone.ts": "export const lone = (n: number) => n > 1\n",
             "all.test.ts": "import { expect, test } from 'vitest'\nimport { over } from './[ab]'\n"
                            "import old from './old.cjs'\nimport { four } from './named'\n"
+                           "import { comma } from './c,b'\ntest('comma', () => expect(comma(2)).toBe(true))\n"
                            "test('named', () => expect(four).toBe(4))\n"
                            "test('over', () => expect([over(2), old.over(2)]).toEqual([true, true]))\n",
         })
         # A name that is also a pattern, and a file Node's own loader reads.
         # The shell reads the first name as a pattern for itself.
-        code, out, report = self.run_atom("src/[[]ab].ts src/old.cjs src/named.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        code, out, report = self.run_atom("src/[[]ab].ts src/old.cjs src/named.ts src/c,b.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertIn("== src/c,b.ts (exit 3)", report)
         self.assertEqual(code, 1, out)
         self.assertIn("KILLED    src/named.ts:2 + -> -", out)
         self.assertRegex(report, r"(?s)src/\[ab\]\.ts \(exit 3\).*Total 3 2 0.*src/old\.cjs \(exit 3\).*Total 4 2 0")
@@ -264,10 +275,10 @@ class RealRunTest(ProjectTest):
         code, out, report = self.run_atom("src/Box.vue", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertIn("== src/Box.vue (exit 0)", report, out)
         self.assertEqual(code, 0, out)
-        self.assertIn("KILLED    src/Box.vue:8 + -> -", out)
-        self.assertIn("WAIVED    src/Box.vue:9 > -> >=  # LIMIT is 3", report)
-        # Lines 2 to 7 are compiler macros.
-        self.assertNotRegex(out, r"src/Box\.vue:[2-7] ")
+        self.assertIn("KILLED    src/Box.vue:9 + -> -", out)
+        self.assertIn("WAIVED    src/Box.vue:10 > -> >=  # LIMIT is 3", report)
+        # Lines 3 to 8 are compiler macros.
+        self.assertNotRegex(out, r"src/Box\.vue:[3-8] ")
 
 
 if __name__ == "__main__":
