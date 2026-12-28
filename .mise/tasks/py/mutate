@@ -4,6 +4,7 @@
 #MISE raw=true
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
 #USAGE arg "[files]" var=#true var_min=0 help="Python source files to mutate (default: the pull request's added or modified files)"
+#USAGE flag "--all" help="Mutate every Python source file, not only a pull request's changes"
 #USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # Each mutant is judged by the test files that import its module, else the
@@ -12,8 +13,9 @@
 # reported, not mutated. A surviving mutant (mutator exit 3) or a failing
 # baseline (exit 2) fails the atom, except a survivor waived on its own line by
 # a `mutate:equivalent` comment; a stale or malformed waiver fails it too
-# (lib/mutate-waive.py). Outside a pull request, with no files named, there is
-# nothing to mutate: a whole-project run is too slow for CI and is run by hand.
+# (lib/mutate-waive.py). Outside a pull request, with no files named and no
+# --all, there is nothing to mutate. --all takes hours on a large project: run
+# it sharded, on a schedule.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), so n jobs split one run's files.
@@ -36,12 +38,15 @@ if [ -n "${usage_files:-}" ]; then
   # shellcheck disable=SC2206
   files=($usage_files)
 else
-  base=$(quality_base_ref) || exit 2
-  if [ -z "$base" ]; then
-    echo "py:mutate: not a pull request and no files given; nothing to mutate"
+  base=""
+  if [ "${usage_all:-false}" != "true" ]; then
+    base=$(quality_base_ref) || exit 2
+  fi
+  if [ -z "$base" ] && [ "${usage_all:-false}" != "true" ]; then
+    echo "py:mutate: not a pull request, no files given and no --all; nothing to mutate"
     exit 0
   fi
-  list=$(quality_py_sources "$base") || { echo "py:mutate: could not list Python sources changed since $base" >&2; exit 2; }
+  list=$(quality_py_sources "$base") || { echo "py:mutate: could not list Python sources${base:+ changed since $base}" >&2; exit 2; }
   while IFS= read -r f; do
     [ -n "$f" ] && files+=("$f")
   done <<< "$list"
