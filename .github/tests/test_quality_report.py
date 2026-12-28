@@ -148,6 +148,12 @@ class QualityReportTests(unittest.TestCase):
         self.assertNotIn("`Old`", body)
         self.assertIn("沒有結果", body)
 
+    def test_errored_mutants_are_shown_and_are_not_killed(self):
+        self.upload("Node Mutation", mutation("== a.ts (exit 0)", "Total 4 0 1", "Errored 2"))
+        findings, body = self.build(("Node Mutation", "success"))
+        self.assertEqual(findings, 0)
+        self.assertIn("存活 0、killed 4、沒有測試走到 1、執行出錯、無法判定 2", body)
+
     def test_skipped_files_are_listed_but_are_not_findings(self):
         self.upload("Go Mutation", mutation("== web/embed.go SKIPPED: package uses //go:embed", "Total 0 0 0 0"))
         findings, body = self.build(("Go Mutation", "success"))

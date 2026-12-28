@@ -2,7 +2,8 @@
 // quality-report.yml read: node site-log.mjs <mutation.json> <file>
 //
 //   <STATUS> <file>:<line> <original> -> <mutant>
-//   Total <killed> <survived> <uncovered> <errored>
+//   Total <killed> <survived> <uncovered>
+//   Errored <count>, when there is one
 //
 // A timed-out mutant is KILLED. ERRORED is a mutant whose test run ended in an
 // error instead of a verdict. Quotes and backticks are printed as ' because a
@@ -39,12 +40,15 @@ function describe({ location, replacement }) {
   return `${plain(original)} -> ${plain(replacement)}`
 }
 
-const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0, ERRORED: 0 }
+const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
+let errored = 0
 for (const mutant of mutants
   .filter(({ status }) => status !== 'Ignored')
   .sort((a, b) => a.location.start.line - b.location.start.line || a.location.start.column - b.location.start.column)) {
   const status = STATUS[mutant.status] ?? 'ERRORED'
-  count[status] += 1
+  if (status in count) count[status] += 1
+  else errored += 1
   console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${describe(mutant)}`)
 }
 console.log(`Total ${Object.values(count).join(' ')}`)
+if (errored) console.log(`Errored ${errored}`)

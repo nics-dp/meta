@@ -1,0 +1,175 @@
+"""Check how node:mutate runs StrykerJS and reports what it found.
+
+Run with: python3 .github/tests/test_node_mutate.py
+
+SiteLogTest feeds lib/stryker/site-log.mjs a report and reads the site log.
+FailedRunTest puts a stub Stryker behind the atom: a run that judged nothing
+must never read as clean. RealRunTest installs a small Vue project and the real
+Stryker, so it needs bun and the network, and checks what a stub cannot: a
+mutant outside any function is judged, compiler-macro arguments are left alone,
+a test that reads a source file as text gets the original, and a waiver in a
+.vue script matches the file's own line numbers.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ATOM = ROOT / ".mise/tasks/node/mutate"
+SITE_LOG = ROOT / ".mise/tasks/lib/stryker/site-log.mjs"
+
+BUN = """#!/usr/bin/env bash
+while [ "$1" != --cwd ]; do shift; done
+mkdir -p "$2/node_modules/@stryker-mutator/core/bin"
+cp "$STUB_STRYKER" "$2/node_modules/@stryker-mutator/core/bin/stryker.js"
+"""
+
+PACKAGE = {
+    "private": True,
+    "type": "module",
+    "devDependencies": {"@vitejs/plugin-vue": "^6.0.0", "vite": "^8.0.0", "vitest": "^5.0.0", "vue": "^3.5.0"},
+}
+CONFIG = """import vue from '@vitejs/plugin-vue'
+import { defineConfig } from 'vitest/config'
+export default defineConfig({ plugins: [vue()] })
+"""
+VUE = """<script setup lang="ts">
+const props = withDefaults(defineProps<{ kind?: string }>(), { kind: 'plain' })
+const LIMIT = 1 + 2
+const big = LIMIT > 2 // mutate:equivalent "> -> >=" "LIMIT > 2 -> true" LIMIT is 3
+</script>
+
+<template><p>{{ props.kind }} {{ LIMIT }} {{ big }}</p></template>
+"""
+TEST = """import { readFileSync } from 'node:fs'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { expect, test } from 'vitest'
+import Box from './Box.vue'
+import raw from './Box.vue?raw'
+
+test('renders', async () => {
+  expect(await renderToString(createSSRApp(Box))).toBe('<p>plain 3 true</p>')
+})
+test('source text', () => {
+  expect(raw).toContain('const LIMIT = 1 + 2')
+  expect(readFileSync('src/Box.vue', 'utf8')).toBe(raw)
+})
+"""
+
+
+def mutant(line, start, end, replacement, status, end_line=None):
+    location = {"start": {"line": line, "column": start}, "end": {"line": end_line or line, "column": end}}
+    return {"id": "0", "mutatorName": "x", "replacement": replacement, "status": status, "location": location}
+
+
+@unittest.skipIf(shutil.which("node") is None, "no node on PATH")
+class SiteLogTest(unittest.TestCase):
+    def log(self, source, *mutants, file="a.ts"):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "mutation.json"
+            report.write_text(json.dumps({"files": {"a.ts": {"source": source, "mutants": mutants}}}))
+            run = subprocess.run(["node", str(SITE_LOG), str(report), file], capture_output=True, text=True, check=True)
+        return run.stdout.splitlines()
+
+    def test_every_status(self):
+        # An errored mutant is neither killed nor survived, an ignored one is no site.
+        statuses = ["Killed", "Timeout", "Survived", "NoCoverage", "RuntimeError", "CompileError", "Ignored"]
+        lines = self.log("x", *(mutant(1, 1, 2, "y", s) for s in statuses))
+        self.assertEqual([line.split()[0] for line in lines[:-2]],
+                         ["KILLED", "KILLED", "SURVIVED", "UNCOVERED", "ERRORED", "ERRORED"])
+        self.assertEqual(lines[-2:], ["Total 2 1 1", "Errored 2"])
+
+    def test_descriptions(self):
+        source = "a.b === 'x' && c\nf(() => {\n  g()\n})\nconst t = `q ${\"r\"}`\n"
+        lines = self.log(
+            source,
+            mutant(1, 1, 12, "a.b !== 'x'", "Survived"),       # one operator changed
+            mutant(1, 1, 17, "true", "Survived"),              # the whole condition
+            mutant(2, 9, 2, "{}", "Survived", end_line=4),     # a block over several lines
+            mutant(5, 11, 21, "``", "Survived"),               # quotes a waiver could not hold
+        )
+        self.assertEqual([line.split(" ", 2)[2] for line in lines[:-1]], [
+            "a.ts:1 === -> !==",
+            "a.ts:1 a.b === 'x' && c -> true",
+            "a.ts:2 { … } -> {}",
+            "a.ts:5 'q ${'r'}' -> ''",
+        ])
+
+    def test_file_without_mutants(self):
+        self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
+
+
+class ProjectTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name).resolve()
+        self.repo = self.tmp / "repo"
+        (self.repo / "src").mkdir(parents=True)
+        self.report = self.tmp / "report.txt"
+
+    def run_atom(self, files, **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "usage_"))}
+        env.update(usage_files=files, QUALITY_REPORT=str(self.report), QUALITY_CRAPPER_REV="0" * 40,
+                   QUALITY_MUTATOR_REV="0" * 40, **extra)
+        run = subprocess.run(["bash", str(ATOM)], cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertFalse((self.repo / "target/stryker").exists(), "the atom removes what it installed")
+        return run.returncode, run.stdout + run.stderr, self.report.read_text()
+
+
+@unittest.skipIf(shutil.which("node") is None, "no node on PATH")
+class FailedRunTest(ProjectTest):
+    def stub(self, stryker):
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "bun").write_text(BUN)
+        (bin_dir / "bun").chmod(0o755)
+        (self.tmp / "stryker.js").write_text(stryker)
+        return self.run_atom("src/a.ts src/b.ts", PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                             STUB_STRYKER=str(self.tmp / "stryker.js"))
+
+    def test_failing_first_run(self):
+        code, out, report = self.stub("console.log('There were failed tests in the initial test run.'); process.exit(1)")
+        self.assertEqual(code, 1, out)
+        self.assertIn("== src/a.ts (exit 2)\n== src/b.ts (exit 2)", report)
+        self.assertNotIn("Total", report)
+
+    def test_crash(self):
+        code, out, report = self.stub("console.log('SyntaxError: src/a.ts'); process.exit(1)")
+        self.assertEqual(code, 1, out)
+        self.assertIn("== src/a.ts (exit 1)\n== src/b.ts (exit 1)", report)
+        self.assertNotIn("Total", report)
+
+    def test_a_file_stryker_did_not_take(self):
+        code, out, report = self.stub(
+            "require('fs').writeFileSync('target/stryker/mutation.json', '{\"files\":{}}');"
+            "console.log('Found 1 of 9 file(s) to be mutated.')")
+        self.assertEqual(code, 1, out)
+        self.assertIn("did not take exactly the 2 file(s)", out)
+        self.assertIn("== src/b.ts (exit 1)", report)
+
+
+@unittest.skipIf(None in (shutil.which("bun"), shutil.which("node")), "no bun and node on PATH")
+class RealRunTest(ProjectTest):
+    def test_vue_component(self):
+        (self.repo / "package.json").write_text(json.dumps(PACKAGE))
+        (self.repo / "vitest.config.ts").write_text(CONFIG)
+        (self.repo / "src/Box.vue").write_text(VUE)
+        (self.repo / "src/Box.test.ts").write_text(TEST)
+        subprocess.run(["bun", "install", "--silent"], cwd=self.repo, check=True)
+        code, out, report = self.run_atom("src/Box.vue", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertIn("== src/Box.vue (exit 0)", report, out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("KILLED    src/Box.vue:3 + -> -", out)
+        self.assertIn("WAIVED    src/Box.vue:4 > -> >=  # LIMIT is 3", report)
+        self.assertNotIn("src/Box.vue:2 ", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

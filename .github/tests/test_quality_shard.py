@@ -6,8 +6,8 @@ The go: cases need a go toolchain on PATH (the atoms write real coverage with
 mutator and records each call, so the cases check which files reach the tool
 without downloading either. For py: a stub PY_RUNNER passes the coverage
 import check, runs any other `python` through this interpreter and skips the
-coverage run; for node: a stub bunx writes the
-LCOV report vitest would.
+coverage run; for node: a stub bunx writes the LCOV report vitest would, and a
+stub bun installs a Stryker that records its files and finds no mutant.
 
 lib/quality-tools: a shard spec is k/n with 0 <= k < n, anything else is an
 error; the shards of one n are disjoint, cover every file once (a repeated
@@ -64,6 +64,17 @@ for a in "$@"; do
     --coverage.reportsDirectory=*) d=${a#*=}; mkdir -p "$d"; echo "TN:" > "$d/lcov.info" ;;
   esac
 done
+"""
+BUN = """#!/usr/bin/env bash
+while [ "$1" != --cwd ]; do shift; done
+mkdir -p "$2/node_modules/@stryker-mutator/core/bin"
+cat > "$2/node_modules/@stryker-mutator/core/bin/stryker.js" <<'JS'
+const fs = require('fs')
+const files = process.argv[process.argv.indexOf('--mutate') + 1].split(',')
+for (const file of files) fs.appendFileSync(process.env.STUB_UVX_LOG, `stryker\\x1f${file}\\n`)
+fs.writeFileSync('target/stryker/mutation.json', '{"files":{}}')
+console.log(`Found ${files.length} of 9 file(s) to be mutated.`)
+JS
 """
 
 
@@ -150,7 +161,7 @@ class AtomShardTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name).resolve()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name, body in [("uvx", UVX), ("bunx", BUNX), ("py-runner", PY_RUNNER)]:
+        for name, body in [("uvx", UVX), ("bunx", BUNX), ("bun", BUN), ("py-runner", PY_RUNNER)]:
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.log = self.tmp / "uvx.log"
@@ -202,7 +213,7 @@ class AtomShardTest(unittest.TestCase):
         return [line.split("\x1f") for line in self.log.read_text().splitlines()]
 
     def mutated(self):
-        return [c[-1] for c in self.calls() if c[0] == "mutator"]
+        return [c[-1] for c in self.calls() if c[0] in ("mutator", "stryker")]
 
     def scored(self):
         out = []
@@ -315,13 +326,20 @@ class AtomShardTest(unittest.TestCase):
         self.track()
         return files
 
-    def test_node_mutate_hands_mutator_its_share(self):
+    def test_node_mutate_hands_stryker_its_share(self):
         files = self.node_project()
         self.run_atom("node/mutate", usage_files=" ".join(files), usage_shard="0/2")
         self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
         self.assertIn("Mutation testing (shard 0/2)", self.summary.read_text())
-        self.assertTrue((self.repo / "target/coverage/typescript/lcov.info").is_file(),
-                        "a shard still writes the whole package's coverage")
+
+    def test_node_mutate_lists_vue_files_and_crap_does_not(self):
+        self.node_project()
+        self.write("src/D.vue", "<script></script>\n")
+        self.track()
+        self.run_atom("node/mutate", usage_all="true")
+        self.assertEqual(sorted(self.mutated()), ["src/D.vue", "src/a.ts", "src/b.ts", "src/c.ts"])
+        self.run_atom("node/crap", usage_all="true")
+        self.assertNotIn("src/D.vue", self.scored())
 
     def test_node_crap_scores_its_share(self):
         self.node_project()
@@ -330,11 +348,13 @@ class AtomShardTest(unittest.TestCase):
 
     def test_node_empty_shards_pass_without_tests(self):
         self.node_project()
-        for atom, extra, word in [("node/mutate", {"usage_files": "src/a.ts"}, "mutate"),
-                                  ("node/crap", {"usage_all": "true"}, "score")]:
+        for atom, extra, none in [
+            ("node/mutate", {"usage_files": "src/a.ts"}, "no TypeScript/JavaScript or Vue source file to mutate"),
+            ("node/crap", {"usage_all": "true"}, "no TypeScript/JavaScript source file to score"),
+        ]:
             with self.subTest(atom=atom):
                 r = self.run_atom(atom, usage_shard="4/5", **extra)
-                self.assertIn(f"shard 4/5 has no TypeScript/JavaScript source file to {word}", r.stdout)
+                self.assertIn(f"shard 4/5 has {none}", r.stdout)
                 self.assertEqual(self.calls(), [])
                 self.assertFalse((self.repo / "target/coverage/typescript").exists())
 
