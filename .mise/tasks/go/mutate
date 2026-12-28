@@ -139,27 +139,27 @@ if [ -n "$mutate_root" ]; then
     esac
   done
   files=("${norm[@]}")
-
-  # A file's coverage lands in the profile of the nearest tracked go.mod
-  # holding it below this directory, else in this directory's own.
-  modules=$(git -c core.quotePath=false ls-files -- '*/go.mod')
-  for f in "${files[@]}"; do
-    cov=""
-    while IFS= read -r m; do
-      [ -n "$m" ] || continue
-      d=$(dirname -- "$m")
-      case "$f" in
-        "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
-      esac
-    done <<< "$modules"
-    p=$mutate_prefix${cov:+/$cov}
-    case "$p" in
-      */*/*)
-        echo "go:mutate: $f has its coverage in $p, more than two levels below the module root $mutate_root; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
-        exit 2 ;;
-    esac
-  done
 fi
+
+# A file's coverage lands in the profile of the nearest tracked go.mod
+# holding it below this directory, else in this directory's own.
+modules=$(git -c core.quotePath=false ls-files -- '*/go.mod')
+for f in "${files[@]}"; do
+  cov=""
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    d=$(dirname -- "$m")
+    case "$f" in
+      "$d"/*) [ "${#d}" -gt "${#cov}" ] && cov=$d ;;
+    esac
+  done <<< "$modules"
+  p=$mutate_prefix${cov:+${mutate_prefix:+/}$cov}
+  case "$p" in
+    */*/*)
+      echo "go:mutate: $f has its coverage in $p, more than two levels below the module root ${mutate_root:-$PWD}; mutator reads coverage only one or two levels down and would report every site uncovered" >&2
+      exit 2 ;;
+  esac
+done
 
 # Every named file was checked above, so a bad name fails each shard alike.
 quality_shard_files go:mutate || exit 2

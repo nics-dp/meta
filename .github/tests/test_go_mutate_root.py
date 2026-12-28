@@ -69,7 +69,6 @@ func TestAdd(t *testing.T) {{
 """
 
 
-@unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
 def plain_test_command(args):
     """The --test-command mutator got, without quality_ascii_output's filter."""
     outer = shlex.split(args[args.index("--test-command") + 1])
@@ -79,6 +78,7 @@ def plain_test_command(args):
     return inner[2 : inner.index("; } 2>&1 | LC_ALL=C tr ")]
 
 
+@unittest.skipIf(shutil.which("go") is None, "go toolchain not on PATH")
 class GoMutateRootTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -216,6 +216,13 @@ class GoMutateRootTest(unittest.TestCase):
         project, coverpkg = self.project("services/api/backend")
         result = self.run_atom(project, coverpkg, expect=2)
         self.assertIn("more than two levels below the module root", result.stderr)
+        self.assertFalse(self.log.exists(), "mutator must not run")
+
+    def test_deep_nested_module_stops_a_run_from_the_module_root(self):
+        project, coverpkg = self.project("")
+        self.nested_module(project, "a/b/c")
+        result = self.run_atom(project, coverpkg, expect=2, usage_files="", usage_all="true")
+        self.assertIn("a/b/c/nested.go has its coverage in a/b/c, more than two levels below", result.stderr)
         self.assertFalse(self.log.exists(), "mutator must not run")
 
     def test_module_root_profile_is_set_aside_during_the_run(self):

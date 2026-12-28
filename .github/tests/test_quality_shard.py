@@ -340,6 +340,22 @@ class AtomShardTest(unittest.TestCase):
 
     # --- Every atom ---------------------------------------------------------
 
+    def test_all_lists_every_source_file_on_a_pull_request_too(self):
+        # The missing base ref makes any use of quality_base_ref fail the atom.
+        pr = {"usage_all": "true", "usage_shard": "0/2", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "gone"}
+        self.py_project()
+        self.run_atom("py/mutate", **pr)
+        self.assertEqual(self.mutated(), ["pkg/a.py", "pkg/c.py"])
+        self.log.unlink()
+        self.node_project()
+        self.run_atom("node/mutate", **pr)
+        self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
+        if HAVE_GO:
+            self.log.unlink()
+            self.go_module(["internal/c", "internal/a", "internal/b"])
+            self.run_atom("go/mutate", **pr)
+            self.assertEqual(self.mutated(), ["internal/a/a.go", "internal/c/c.go"])
+
     def test_every_atom_declares_the_flag(self):
         # The cases above set usage_shard directly; mise sets it only for a
         # flag the usage header declares, so a misspelt header would leave
