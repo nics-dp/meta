@@ -125,9 +125,7 @@ quality_files() {
 # filtered). Tests, test trees, vendored or installed dependencies and build
 # configuration are not scored: they are what exercises the code, not the code
 # at risk. crapper does not parse Vue single-file components, so node takes
-# .ts/.tsx/.js family files only, plus any pathspec named after the base ref,
-# and no *.generated.* file: Stryker reloads every test that reaches a
-# module-level constant for each of its mutants, hours for a generated table.
+# .ts/.tsx/.js family files only, plus any pathspec named after the base ref.
 quality_go_sources() {
   local files
   files=$(quality_files "${1:-}" '*.go') || return 1
@@ -141,7 +139,7 @@ quality_py_sources() {
 quality_node_sources() {
   local files
   files=$(quality_files "${1:-}" '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts' "${@:2}") || return 1
-  printf '%s\n' "$files" | awk 'NF && !/(^|\/)(node_modules|dist|__tests__|tests?)\// && !/\.(test|spec)\.[cm]?[jt]sx?$/ && !/\.d\.[cm]?ts$/ && !/\.generated\.[cm]?[jt]sx?$/ && !/(^|\/)[^\/]*\.config\.[cm]?[jt]s$/'
+  printf '%s\n' "$files" | awk 'NF && !/(^|\/)(node_modules|dist|__tests__|tests?)\// && !/\.(test|spec)\.[cm]?[jt]sx?$/ && !/\.d\.[cm]?ts$/ && !/(^|\/)[^\/]*\.config\.[cm]?[jt]s$/'
 }
 
 # quality_shard_parse <atom> [<k/n>]: read an atom's --shard value into

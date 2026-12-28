@@ -332,7 +332,7 @@ class AtomShardTest(unittest.TestCase):
         self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
         self.assertIn("Mutation testing (shard 0/2)", self.summary.read_text())
 
-    def test_node_mutate_lists_vue_files_and_crap_does_not(self):
+    def test_node_mutate_and_crap_list_different_files(self):
         self.node_project()
         self.write("src/D.vue", "<script></script>\n")
         self.write("src/codes.generated.ts", "export const CODES = {}\n")
@@ -341,6 +341,7 @@ class AtomShardTest(unittest.TestCase):
         self.assertEqual(sorted(self.mutated()), ["src/D.vue", "src/a.ts", "src/b.ts", "src/c.ts"])
         self.run_atom("node/crap", usage_all="true")
         self.assertNotIn("src/D.vue", self.scored())
+        self.assertIn("src/codes.generated.ts", self.scored())
 
     def test_node_crap_scores_its_share(self):
         self.node_project()

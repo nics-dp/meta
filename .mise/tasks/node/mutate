@@ -52,8 +52,10 @@ else
     exit 0
   fi
   list=$(quality_node_sources "$base" '*.vue') || { echo "node:mutate: could not list sources${base:+ changed since $base}" >&2; exit 2; }
+  # No *.generated.* file: Stryker reloads every test that reaches a
+  # module-level constant for each of its mutants, hours for a generated table.
   while IFS= read -r f; do
-    [ -n "$f" ] && files+=("$f")
+    case "$f" in "" | *.generated.*) ;; *) files+=("$f") ;; esac
   done <<< "$list"
 fi
 
@@ -85,12 +87,28 @@ quality_lock
 rm -rf target/stryker
 mkdir -p "$tool"
 cp "$lib"/stryker/* "$tool/"
+# A run that is killed leaves the folder behind; keep it out of a commit.
+echo '*' > "$tool/.gitignore"
 # Without a lockfile here, the release age Renovate waits for is bun's to keep.
 bun install --cwd "$tool" --omit=peer --minimum-release-age=604800 --silent
 
-code=0
-node "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.json" \
-  --mutate "$(IFS=,; echo "${files[*]}")" ${args[@]+"${args[@]}"} 2>&1 | tee "$log" || code=1
+# --mutate takes glob patterns: a [ in a file name must match itself.
+mutate=$(printf '%s\n' "${files[@]}" | sed 's/[[*?(]/[&]/g' | paste -sd , -)
+run_stryker() {
+  code=0
+  node "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.mjs" \
+    --mutate "$mutate" ${args[@]+"${args[@]}"} 2>&1 | tee "$log" || code=1
+}
+run_stryker
+if [ "$code" -eq 0 ] && [ ! -f "$tool/mutation.json" ]; then
+  # No test imports any of the files, and Stryker writes no report without a
+  # test. With the project's whole suite it reports their mutants as uncovered.
+  STRYKER_RELATED=false run_stryker
+  if [ "$code" -eq 0 ] && [ ! -f "$tool/mutation.json" ]; then
+    echo "node:mutate: vitest found no test in the project" >&2
+    code=1
+  fi
+fi
 if [ "$code" -ne 0 ] && grep -qE 'failed tests in the initial test run|went wrong in the initial test run' "$log"; then
   code=2
 elif [ "$code" -eq 0 ] && ! grep -qE "Found ${#files[@]} of [0-9]+ file\(s\) to be mutated" "$log"; then

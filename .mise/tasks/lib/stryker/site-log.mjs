@@ -26,12 +26,12 @@ function originalText({ start, end }) {
   return `${lines[start.line - 1].slice(start.column - 1)} … ${lines[end.line - 1].slice(0, end.column - 1)}`
 }
 
-function plain(text) {
+function plain(text, limit) {
   const line = text.replace(/["`]/g, "'").replace(/\s+/g, ' ').trim()
-  return line.length > LIMIT ? `${line.slice(0, LIMIT)}…` : line
+  return line.length > limit ? `${line.slice(0, limit)}…` : line
 }
 
-function describe({ location, replacement }) {
+function describe({ location, replacement }, limit = LIMIT) {
   const original = originalText(location)
   const before = original.split(' ')
   const after = replacement.split(' ')
@@ -39,10 +39,20 @@ function describe({ location, replacement }) {
   const [i] = changed
   // One operator changed inside a longer expression: name the operator alone.
   if (before.length === after.length && changed.length === 1 && /^\W+$/.test(before[i] + after[i])) {
-    return `${plain(before[i])} -> ${plain(after[i])}`
+    return `${plain(before[i], limit)} -> ${plain(after[i], limit)}`
   }
-  return `${plain(original)} -> ${plain(replacement)}`
+  return `${plain(original, limit)} -> ${plain(replacement, limit)}`
 }
+
+// A waiver names a mutation by its text: two on one line that differ only after
+// the limit are printed in full.
+const seen = {}
+for (const mutant of mutants) {
+  const site = `${mutant.location.start.line} ${describe(mutant)}`
+  seen[site] = (seen[site] ?? 0) + 1
+}
+const text = (mutant) =>
+  describe(mutant, seen[`${mutant.location.start.line} ${describe(mutant)}`] > 1 ? Infinity : LIMIT)
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 let errored = 0
@@ -52,7 +62,7 @@ for (const mutant of mutants
   const status = STATUS[mutant.status] ?? 'ERRORED'
   if (status in count) count[status] += 1
   else errored += 1
-  console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${describe(mutant)}`)
+  console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${text(mutant)}`)
 }
 console.log(`Total ${Object.values(count).join(' ')}`)
 if (errored) console.log(`Errored ${errored}`)

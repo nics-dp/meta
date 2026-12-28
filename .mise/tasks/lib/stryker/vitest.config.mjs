@@ -26,6 +26,7 @@ const originalRaw = {
 
 export default defineConfig(async (env) => {
   const file = NAMES.find((name) => existsSync(name))
+  if (!file) throw new Error('no vitest.config.* or vite.config.* in the project')
   const project = await loadConfigFromFile(env, resolve(file))
   return mergeConfig(project.config, {
     plugins: [originalRaw],
@@ -33,8 +34,8 @@ export default defineConfig(async (env) => {
       setupFiles: [fileURLToPath(new URL('./original-source.mjs', import.meta.url))],
       // Instrumented code runs several times slower. Stryker times a mutant's
       // run itself, against what the same tests took without a mutant.
-      testTimeout: 60_000,
-      hookTimeout: 60_000,
+      testTimeout: Math.max(60_000, project.config.test?.testTimeout ?? 0),
+      hookTimeout: Math.max(60_000, project.config.test?.hookTimeout ?? 0),
     },
   })
 })

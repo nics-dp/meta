@@ -1,6 +1,6 @@
 // A vitest setup file: fs reads of a file Stryker instrumented return the
 // project's own text. The working directory is Stryker's copy of the project,
-// target/stryker/tmp/sandbox-* (stryker.config.json); import.meta.url is not a
+// target/stryker/tmp/sandbox-* (stryker.config.mjs); import.meta.url is not a
 // file URL in the jsdom environment.
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -17,18 +17,30 @@ export function original(path) {
   return inside.startsWith('..') ? undefined : resolve(PROJECT, inside)
 }
 
+/** Whether Node's own loader called the function, to run the file: require(). */
+function forLoader(read) {
+  const at = {}
+  Error.captureStackTrace(at, read)
+  return at.stack.split('\n')[1]?.includes('node:internal/modules/')
+}
+
 const PATCHED = Symbol.for('stryker-original-source')
 if (!isMainThread && !fs[PATCHED]) {
   fs[PATCHED] = true
+  // Without this, a first run that reaches no mutant hands Stryker no coverage
+  // at all, and it tries every mutant with every test instead of reporting it
+  // as uncovered.
+  const stryker = (globalThis.__stryker__ ??= {})
+  stryker.mutantCoverage ??= { static: {}, perTest: {} }
   const { readFileSync, readFile } = fs
   const redirect = (path, data) => {
     if (typeof path === 'number' || !String(data).includes(INSTRUMENTED)) return undefined
     return original(path.href ? fileURLToPath(path.href) : String(path))
   }
-  fs.readFileSync = (path, ...rest) => {
+  fs.readFileSync = function read(path, ...rest) {
     const data = readFileSync(path, ...rest)
     const source = redirect(path, data)
-    return source ? readFileSync(source, ...rest) : data
+    return source && !forLoader(read) ? readFileSync(source, ...rest) : data
   }
   const promised = fs.promises.readFile
   fs.promises.readFile = async (path, ...rest) => {

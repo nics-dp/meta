@@ -101,6 +101,13 @@ class SiteLogTest(unittest.TestCase):
             "a.ts:5 'q ${'r'}' -> ''",
         ])
 
+    def test_long_mutations_a_waiver_must_tell_apart(self):
+        same = "x" * 70
+        lines = self.log(f"f('{same}1', '{same}2')", mutant(1, 3, 76, "''", "Survived"),
+                         mutant(1, 78, 151, "''", "Survived"))
+        self.assertEqual([line.split(" ", 2)[2] for line in lines[:-1]],
+                         [f"a.ts:1 '{same}1' -> ''", f"a.ts:1 '{same}2' -> ''"])
+
     def test_file_without_mutants(self):
         self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
 
@@ -168,14 +175,44 @@ class FailedRunTest(ProjectTest):
         self.assertIn("== src/b.ts (exit 1)", report)
 
 
+    def test_project_without_tests(self):
+        code, out, report = self.stub("console.log('Found 2 of 9 file(s) to be mutated.')")
+        self.assertEqual(code, 1, out)
+        self.assertIn("vitest found no test in the project", out)
+        self.assertIn("== src/a.ts (exit 1)\n== src/b.ts (exit 1)", report)
+
+
 @unittest.skipIf(None in (shutil.which("bun"), shutil.which("node")), "no bun and node on PATH")
 class RealRunTest(ProjectTest):
-    def test_vue_component(self):
+    def project(self, **files):
         (self.repo / "package.json").write_text(json.dumps(PACKAGE))
         (self.repo / "vitest.config.ts").write_text(CONFIG)
-        (self.repo / "src/Box.vue").write_text(VUE)
-        (self.repo / "src/Box.test.ts").write_text(TEST)
+        for name, text in files.items():
+            (self.repo / "src" / name).write_text(text)
         subprocess.run(["bun", "install", "--silent"], cwd=self.repo, check=True)
+
+    def test_files_stryker_misreads(self):
+        self.project(**{
+            "a.ts": "export const a = 1\n",
+            "[ab].ts": "export const over = (n: number) => n > 1\n",
+            "old.cjs": "module.exports = { over: (n) => n > 1 }\n",
+            "lone.ts": "export const lone = (n: number) => n > 1\n",
+            "all.test.ts": "import { expect, test } from 'vitest'\nimport { over } from './[ab]'\n"
+                           "import old from './old.cjs'\n"
+                           "test('over', () => expect([over(2), old.over(2)]).toEqual([true, true]))\n",
+        })
+        # A name that is also a pattern, and a file Node's own loader reads.
+        # The shell reads the first name as a pattern for itself.
+        code, out, report = self.run_atom("src/[[]ab].ts src/old.cjs", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(report, r"(?s)src/\[ab\]\.ts \(exit 3\).*Total 3 2 0.*src/old\.cjs \(exit 3\).*Total 4 2 0")
+        # A file no test imports: its mutants are uncovered.
+        code, out, report = self.run_atom("src/lone.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== src/lone.ts (exit 0)\nTotal 0 0 5", report)
+
+    def test_vue_component(self):
+        self.project(**{"Box.vue": VUE, "Box.test.ts": TEST})
         code, out, report = self.run_atom("src/Box.vue", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertIn("== src/Box.vue (exit 0)", report, out)
         self.assertEqual(code, 0, out)
