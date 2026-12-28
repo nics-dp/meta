@@ -39,7 +39,7 @@ and the polyrepo map before judging blast radius).
   `codeql-reusable.yml`, `security-sarif.yml`, `dependency-review.yml`,
   `scorecard.yml`, `go-dependency-submission.yml`,
   `node-dependency-submission.yml`, `artifacts-comment.yml`,
-  `pr-issue-check.yml`, `mise-audit.yml`. Meta's own: `ci.yml`, `codeql.yml`,
+  `pr-issue-check.yml`, `mise-audit.yml`, `quality-report.yml`. Meta's own: `ci.yml`, `codeql.yml`,
   the `self-*.yml` callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
   the private `ghcr.io/nics-dp/mise-tools` image from the atoms' tool pins, whose
   `[tools]` `.github/scripts/mise-tools-toml.py` generates), and
@@ -244,6 +244,15 @@ before changing any of these; the mechanism is in the code, the history in
   `quality_ascii_output`, which keeps the exit status and cuts the output to
   printable ASCII; regression suite
   `python3 .github/tests/test_mutate_ascii_output.py`.
+- CRAP and mutation testing run in the consumers' weekly `quality-scan.yml`
+  over the whole codebase (`--all`), not on pull requests. Each job hands its
+  report over through `QUALITY_REPORT` and the `quality_report` input of
+  `mise-task.yml`; `quality-report.yml` turns them into one issue in the
+  caller's repository, updated by every run and closed by a clean one, and then
+  posts the issue to Google Chat. A job without a report counts as a finding,
+  so a shard that crashed or timed out never reads as clean. The consumers own
+  the scan because their logs show source: this repository is public.
+  → the header comment of `quality-report.yml`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file

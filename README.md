@@ -250,6 +250,7 @@ jobs:
 | `pull_request_only` | boolean | `false`        | 只在 `pull_request` 事件執行，其他事件整個 job skip（PR gate 專用，push 時的結果由其他 workflow 提供） |
 | `timeout_minutes` | number  | `360`            | job 的 `timeout-minutes`（預設同 GitHub 的 job 上限）；分 shard 的 matrix 設得遠低於上限，卡住的 shard 提早停 |
 | `free_disk` | boolean | `false` | 只在 GitHub-hosted Linux runner 上，task 開始前刪掉用不到的預裝 SDK（.NET、Android、GHC、CodeQL bundle），給會把硬碟塞滿的 task 用，例如 `go:mutate` |
+| `quality_report` | boolean | `false` | 把 `*:crap`／`*:mutate` 的報表上傳成 artifact `quality-report-<name>`，給 `quality-report.yml` 彙整 |
 
 App 認證（nics-dp-ci-read，用於 `private-modules=true`）：client-id 由 org **變數** `CI_READ_APP_CLIENT_ID` 提供（reusable workflow 經 `vars` context 自動取得，毋須傳遞）；caller 僅需以 secret 傳 `ci_read_app_private_key`（org secret `CI_READ_APP_PRIVATE_KEY`）。legacy `ci_read_app_id` 輸入已移除（不再宣告,請勿再傳）。
 
@@ -288,6 +289,7 @@ Go 與 Node 的 dependency-submission 拆成兩支：`go.mod` GitHub 原生解�
 | `security-sarif.yml`              | Gate-only scanners（gosec、govulncheck、semgrep、trivy config、hadolint），各自上傳獨立 code-scanning SARIF category；預設為 informational/non-blocking，可選擇讓 gosec fail closed |
 | `dependency-review.yml`           | PR-time `dependency-review-action` 掃 GitHub dependency graph；引入帶已知漏洞（≥ `fail_on_severity`，default `high`）或禁用授權（`deny_licenses` 預設為 org 授權政策）的相依時 **擋 PR**；須由 `pull_request` 觸發的 workflow 呼叫 |
 | `scorecard.yml`                   | OpenSSF Scorecard（唯一變體，不 publish）；filter 掉 posture 噪音後將 SARIF 上傳至 code scanning（`category: scorecard`，non-blocking）；用 nics-dp-scorecard App 對私有 repo 評分；`publish_results: false` |
+| `quality-report.yml`              | 彙整同一個 run 裡以 `quality_report: true` 執行的 CRAP／mutation job，在 caller repo 開或更新一張 issue（全部通過就關閉），再把 issue 連結傳到 Google Chat；給每週全 codebase 掃描用。secret `chat_webhook` 為聊天室的 incoming webhook URL，沒給就只開 issue |
 | `mise-audit.yml`                  | 以 `mise audit --no-global` 對 OSV.dev 檢查 mise 設定釘的工具版本；`directories`（每行一個目錄，預設 `.`）列出要掃的設定根目錄，各目錄結果合併去重後上傳 code scanning（`category: mise-audit`，non-blocking）；只有 audit 無法執行或 `directories` 不合法時才失敗 |
 | `go-dependency-submission.yml`    | 送 Go 相依圖至 Dependency Submission API；用 ci-read App token 做 org-scoped 私模 git rewrite                                                          |
 | `node-dependency-submission.yml`  | 預設送 Bun production npm 圖（含 optional、peer 與 transitive；排除 dev-only）；完整 frozen、ignore-scripts 安裝後，以原生 inventory 驗證版本／位置相依圖，保留非 npm 與第一方 workflow findings；封存校正後 SPDX；套件安裝不使用 token；僅接受 `push`／`schedule`／`workflow_dispatch` 觸發，其他事件（含 PR）在 checkout 前即失敗 |

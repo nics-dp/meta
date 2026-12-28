@@ -1086,6 +1086,9 @@ quality_mutate_file() {
     [ -n "$verdict" ] && printf '%s\n' "$verdict"
     grep -E '^Total' "$one" || true
   } >> "$report"
+  # After every file: a run that hits the job timeout still leaves the files it
+  # finished, without the title line of a finished report.
+  [ -z "${QUALITY_REPORT:-}" ] || cp "$report" "$QUALITY_REPORT"
   rm -f "$one"
   [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
   return 0
@@ -1135,8 +1138,11 @@ quality_unlock() {
 }
 
 # quality_summary <title> <file>: append a fenced report to the job summary
-# when running under GitHub Actions.
+# when running under GitHub Actions. QUALITY_REPORT, when set, is a file that
+# gets the same report under its title line; quality-report.yml parses it and
+# takes a report without the title line as cut short.
 quality_summary() {
+  [ -z "${QUALITY_REPORT:-}" ] || { printf '### %s\n' "$1"; cat "$2"; } > "$QUALITY_REPORT"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
   {
     printf '### %s\n\n```text\n' "$1"
