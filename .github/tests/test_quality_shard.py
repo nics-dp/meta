@@ -335,6 +335,7 @@ class AtomShardTest(unittest.TestCase):
     def test_node_mutate_lists_vue_files_and_crap_does_not(self):
         self.node_project()
         self.write("src/D.vue", "<script></script>\n")
+        self.write("src/codes.generated.ts", "export const CODES = {}\n")
         self.track()
         self.run_atom("node/mutate", usage_all="true")
         self.assertEqual(sorted(self.mutated()), ["src/D.vue", "src/a.ts", "src/b.ts", "src/c.ts"])
