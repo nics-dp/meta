@@ -35,7 +35,7 @@ project = Path(sys.argv[1])
 settings = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]
 files = sorted(str(p.relative_to(project)) for p in project.rglob("*") if p.is_file())
 with open(os.environ["STUB_CALLS"], "a") as f:
-    f.write(json.dumps({"settings": settings, "args": sys.argv[2:], "files": files, "omp": os.environ.get("OMP_NUM_THREADS")}))
+    f.write(json.dumps({"settings": settings, "args": sys.argv[2:], "files": files, "omp": os.environ.get("OMP_NUM_THREADS"), "path": os.environ["PYTHONPATH"]}))
 answer = json.loads(os.environ["STUB_ANSWER"])
 print("spinner\\r\\n" + answer.get("says", ""))
 for name, left in answer.get("mutants", {}).items():
@@ -219,6 +219,10 @@ class PyMutateTest(unittest.TestCase):
         lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,%d\nend_of_record\n"
         report = self.mutate(source, [("add", source, mutants)], expect=0, lcov=lcov % 0)
         self.assertRegex(report[-1], r"^Total +0 +0 +2 +2 +n/a$")
+        one_line = "def add(a): return a + 1\n"
+        one = [("add", one_line, [("a + 1", "a - 1", 33)])]
+        report = self.mutate(one_line, one, expect=0, lcov="SF:pkg/calc.py\nDA:1,1\nend_of_record\n")
+        self.assertRegex(report[-1], r"^Total +0 +0 +1 +1 +n/a$")
         report = self.mutate(source, [("add", source, mutants)], lcov=lcov % 1)
         self.assertIn(
             "UNREADABLE pkg/calc.py: 2 mutant(s) without a verdict, tests run the line, "
@@ -261,14 +265,19 @@ class PyMutateTest(unittest.TestCase):
                 self.assertTrue(any(r.startswith(word) for r in report), report)
 
     def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
-        before = (self.repo / "pyproject.toml").read_text()
+        before = '[tool.mutmut]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+        (self.repo / "pyproject.toml").write_text(before)
         self.mutate(
-            self.ADD, [("add", self.ADD, [("a + b", "a - b", 1)])], expect=0, env={"QUALITY_MUTATE_MAX_WORKERS": "3"}
+            self.ADD,
+            [("add", self.ADD, [("a + b", "a - b", 1)])],
+            expect=0,
+            env={"QUALITY_MUTATE_MAX_WORKERS": "3", "usage_files": "./pkg/calc.py"},
         )
         version, call = (self.tmp / "calls").read_text().split("\n", 1)
         self.assertRegex(version, r"^mutmut==\d+\.\d+\.\d+$")
         call = json.loads(call)
         self.assertEqual(call["settings"]["only_mutate"], ["pkg/calc.py"])
+        self.assertEqual(call["settings"]["disable_mutation_types"], ["string"])
         self.assertEqual(call["settings"]["pytest_add_cli_args_test_selection"], ["tests"])
         self.assertEqual(call["args"], ["--max-children", "3"])
         # mutmut refuses a mutants_dir that is the current directory, also in a
@@ -279,7 +288,33 @@ class PyMutateTest(unittest.TestCase):
         self.assertEqual(call["files"], [".gitignore", "pkg/calc.py", "pyproject.toml", "tests/test_calc.py"])
         self.assertEqual((self.repo / "pyproject.toml").read_text(), before)
         self.assertFalse((self.repo / "mutants").exists())
+        self.mutated_code_runs_without_mutmut(call["path"])
         self.mutate(self.ADD, expect=2, env={"QUALITY_MUTATE_MAX_WORKERS": "0"})
+
+    def mutated_code_runs_without_mutmut(self, path):
+        """What a test that runs the project in its own environment needs."""
+        code = (
+            "from mutmut.mutation.trampoline import wrap_in_trampoline as _mutmut_mutated, MutantDict\n"
+            "from mutmut.mutation.trampoline import get_class_attribute as _mutmut_get_class_attribute\n"
+            "mutants: MutantDict = {}\n"
+            "class Box:\n"
+            "    @classmethod\n"
+            "    @_mutmut_mutated(mutants, is_classmethod=True)\n"
+            "    def two(cls): return 2\n"
+            "    def one(self): return 1\n"
+            "mutants['one'] = _mutmut_get_class_attribute(Box, 'one')\n"
+            "print(Box.two(), mutants['one'](Box()))\n"
+        )
+        installed = self.tmp / "site/mutmut/mutation"
+        installed.mkdir(parents=True)
+        for made in ("site/mutmut/__init__.py", "site/mutmut/mutation/__init__.py"):
+            (self.tmp / made).write_text("")
+        (installed / "trampoline.py").write_text("raise SystemExit('the installed mutmut')\n")
+        for search, want in [(path, "2 1"), (f"{path}{os.pathsep}{self.tmp / 'site'}", "the installed mutmut")]:
+            run = subprocess.run(
+                [sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": search}, capture_output=True, text=True
+            )
+            self.assertEqual((run.stdout + run.stderr).strip(), want)
 
 
 if __name__ == "__main__":

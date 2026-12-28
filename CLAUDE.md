@@ -247,11 +247,12 @@ before changing any of these; the mechanism is in the code, the history in
 - `py:mutate` runs mutmut, not mutator, on a temporary copy of the project: its
   settings can only come from a `pyproject.toml`. It forks one test run per
   mutant and counts one that hangs as killed, so do not trade
-  `process_isolation = "forkserver"` or `OMP_NUM_THREADS=1` for speed: with
-  plain `fork`, or with OpenMP at its default, synth-core's tests hang or crawl
-  into their timeout and many of its mutants read as killed without a test
-  having failed. mutmut mutates functions and methods only, never module level
-  code or a function under a decorator other than staticmethod and classmethod.
+  `process_isolation = "forkserver"`, `forkserver_warmup = "none"` or
+  `OMP_NUM_THREADS=1` for speed: forked from a process that has imported JAX, or
+  with OpenMP at its default, synth-core's tests hang or crawl into their
+  timeout and many of its mutants read as killed without a test having failed.
+  mutmut mutates functions and methods only, never module level code or a
+  function under a decorator other than staticmethod and classmethod.
   → the header comment in `.mise/tasks/py/mutate`, `lib/mutmut-sites.py`;
   regression suite `python3 .github/tests/test_py_mutate.py`.
 - CRAP and mutation testing run in the consumers' weekly `quality-scan.yml`

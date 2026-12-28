@@ -90,7 +90,8 @@ def read_hits(lcov):
 def statement_starts(source):
     """{line: first line of the innermost statement on it}: coverage.py counts a
     statement at its first line only. A def counts as run once it is imported,
-    so its parameters go by the first statement of the body."""
+    so its parameters go by the first statement of the body, and one with its
+    body on the same line has no line that tells: 0."""
     starts = {}
     statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
     for node in sorted(statements, key=lambda node: (node.lineno, -node.end_lineno)):
@@ -99,6 +100,9 @@ def statement_starts(source):
             counted = node.body[1 if ast.get_docstring(node) is not None and len(node.body) > 1 else 0].lineno
         for line in range(node.lineno, node.end_lineno + 1):
             starts[line] = counted
+    for node in statements:
+        if isinstance(node, FUNCTION) and starts[node.lineno] == node.lineno:
+            starts[node.lineno] = 0
     return starts
 
 

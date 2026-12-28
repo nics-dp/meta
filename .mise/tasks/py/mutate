@@ -24,11 +24,13 @@
 # project itself is not written to.
 #
 # A test run that hangs counts as killed, so a run must not hang for a reason of
-# its own. forkserver forks from a process that has imported the tests but run
-# none: after a run, threads a library left behind (OpenMP, JAX) are gone in a
-# fork and the child waits for them until its timeout. OMP_NUM_THREADS=1 keeps
-# the runs side by side from fighting over the cores, which can slow one past
-# its timeout as well.
+# its own. Threads a library started (OpenMP, JAX) are gone in a fork, and the
+# child waits for them until its timeout, so every run is forked from a process
+# that has imported nothing of the project: forkserver without a warm-up. Each
+# run then pays for its own imports, which mutmut's time limit, 15 times what
+# the tests took plus timeout_constant seconds, has to leave room for.
+# OMP_NUM_THREADS=1 keeps the runs side by side from fighting over the cores,
+# which can slow one past its limit as well.
 #
 # --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
 # (lib/quality-tools quality_shard_files), so n jobs split one run's files.
@@ -73,6 +75,7 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
+files=("${files[@]#./}")
 quality_shard_files py:mutate || exit 2
 if [ "${#files[@]}" -eq 0 ]; then
   echo "py:mutate: shard $QUALITY_SHARD has no Python source file to mutate"
@@ -109,20 +112,25 @@ done
 # A process a test starts in the mutants directory reads these settings again
 # from there, where mutants_dir must still not name the directory it is in.
 {
-  printf '\n[tool.mutmut]\nsource_paths = ["."]\nmutants_dir = "../mutants/tree"\n'
-  printf 'process_isolation = "forkserver"\n'
+  printf 'source_paths = ["."]\nmutants_dir = "../mutants/tree"\n'
+  printf 'process_isolation = "forkserver"\nforkserver_warmup = "none"\ntimeout_constant = 4\n'
   printf "pytest_add_cli_args_test_selection = ['%s']\n" "$PY_TEST_PATHS"
   printf 'only_mutate = [\n'
   printf "  '%s',\n" ${functions[@]+"${functions[@]}"}
   printf ']\n'
-} >> "$work/project/pyproject.toml"
+} > "$work/settings"
+# A project may keep settings of its own, such as disable_mutation_types.
+grep -q '^\[tool\.mutmut\]' "$work/project/pyproject.toml" || printf '\n[tool.mutmut]\n' >> "$work/project/pyproject.toml"
+sed "/^\[tool\.mutmut\]/r $work/settings" "$work/project/pyproject.toml" > "$work/pyproject.toml"
+mv "$work/pyproject.toml" "$work/project/pyproject.toml"
 
 status=0
 : > "$work/mutmut.log"
 # With an empty only_mutate mutmut would mutate every file.
 if [ "${#functions[@]}" -gt 0 ]; then
   # shellcheck disable=SC2016 # expanded by the inner shell, from its arguments
-  OMP_NUM_THREADS=1 "${PY_RUNNER_ARR[@]}" --with "mutmut==$MUTMUT_VERSION" \
+  OMP_NUM_THREADS=1 PYTHONPATH="$lib/mutmut-absent${PYTHONPATH:+:$PYTHONPATH}" \
+    "${PY_RUNNER_ARR[@]}" --with "mutmut==$MUTMUT_VERSION" \
     sh -c 'cd "$1" && shift && exec mutmut run "$@"' sh "$work/project" ${workers[@]+"${workers[@]}"} \
     > "$work/mutmut.log" 2>&1 || status=$?
 fi
