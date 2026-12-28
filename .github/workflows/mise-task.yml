@@ -676,14 +676,20 @@ jobs:
         env:
           NAME: ${{ inputs.name != '' && inputs.name || inputs.task }}
         run: |
-          printf 'name=quality-report-%s\n' "${NAME//[^A-Za-z0-9._-]/-}" >> "$GITHUB_OUTPUT"
+          name="quality-report-${NAME//[^A-Za-z0-9._-]/-}"
+          # The file carries the job's name too: quality-report.yml unpacks every
+          # artifact into one directory.
+          if [ -f "$RUNNER_TEMP/quality-report.txt" ]; then
+            mv "$RUNNER_TEMP/quality-report.txt" "$RUNNER_TEMP/$name.txt"
+          fi
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload quality report
         if: ${{ always() && inputs.quality_report }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.quality-report.outputs.name }}
-          path: ${{ runner.temp }}/quality-report.txt
+          path: ${{ runner.temp }}/${{ steps.quality-report.outputs.name }}.txt
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7

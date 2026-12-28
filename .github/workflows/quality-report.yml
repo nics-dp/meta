@@ -59,6 +59,8 @@ jobs:
         with:
           pattern: quality-report-*
           path: ${{ runner.temp }}/quality-reports
+          # Without this the action makes a directory per artifact, but not when only one matches.
+          merge-multiple: true
 
       - name: Build report
         id: build
@@ -123,7 +125,7 @@ jobs:
               name = job["name"].split(" / ")[-1]
               check = re.sub(r" \d+/\d+$", "", name)
               c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, skipped=0, broken=0))
-              report = temp / "quality-reports" / f"quality-report-{re.sub(r'[^A-Za-z0-9._-]', '-', name)}" / "quality-report.txt"
+              report = temp / "quality-reports" / f"quality-report-{re.sub(r'[^A-Za-z0-9._-]', '-', name)}.txt"
               text = report.read_text(errors="replace") if report.is_file() else ""
               before = len(crap) + sum(map(len, survivors.values())) + len(problems)
               if text.startswith("### CRAP "):
