@@ -29,7 +29,8 @@ settings = tomllib.loads(text).get("tool", {}).get("mutmut-project", {}) | {
     "only_mutate": files,
 }
 if importlib.util.find_spec("pytest_benchmark"):
-    # Once is enough to notice a mutant; a benchmark repeats itself for seconds.
+    # A benchmark repeats itself for seconds, for every mutant of what it calls.
+    # Run once it misses only the mutants a rare random draw would show.
     settings["pytest_add_cli_args"] = [*settings.get("pytest_add_cli_args", []), "--benchmark-disable"]
 # JSON writes strings, numbers, booleans and lists the way TOML does.
 rows = "".join(f"{key} = {json.dumps(value)}\n" for key, value in settings.items())
