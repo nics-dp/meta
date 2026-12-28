@@ -88,6 +88,10 @@ files=()
 if [ -n "${usage_files:-}" ]; then
   # shellcheck disable=SC2206
   files=($usage_files)
+  # gremlins gets directories, so it would not notice a misspelt name.
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || { echo "go:mutate: $f: no such file" >&2; exit 2; }
+  done
 else
   base=""
   if [ "${usage_all:-false}" != "true" ]; then

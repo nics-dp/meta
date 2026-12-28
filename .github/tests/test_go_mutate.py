@@ -158,6 +158,8 @@ class GoMutateTest(unittest.TestCase):
                 self.assertEqual(self.mutated(self.calls()[0], files), files[:1])
         self.assertIn("outside the project directory",
                       self.run_atom("backend", expect=2, usage_all="", usage_files="../go.mod"))
+        self.assertIn("no such file",
+                      self.run_atom("backend", expect=2, usage_all="", usage_files="internal/a.go internal/typo.go"))
         self.assertEqual(self.calls(), [])
 
     def test_nested_modules_run_from_their_own_directory(self):
