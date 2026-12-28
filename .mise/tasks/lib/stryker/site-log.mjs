@@ -57,7 +57,10 @@ const text = (mutant) =>
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 /** Why a mutant has no verdict, from the reason Stryker gives. */
 function unjudged({ statusReason = 'no reason given' }) {
-  if (statusReason.startsWith('Test runner crashed')) return 'the test process died'
+  // Stryker words every run it had to give up this way, not only a dead process.
+  const gaveUp = /^Test runner crashed\..*?the error message was: (?:Error: )?(.*)/.exec(statusReason)
+  if (gaveUp && /exited unexpectedly|out of memory|has crashed/.test(gaveUp[1])) return 'the test process died'
+  if (gaveUp) return `the test run failed: ${plain(gaveUp[1], LIMIT)}`
   const outside = /^An error occurred outside of a test run: (?:\S+\.[cm]?[jt]sx?: )?(.*)/.exec(statusReason)
   return outside ? `a test file failed outside its tests: ${plain(outside[1], LIMIT)}` : plain(statusReason, LIMIT)
 }

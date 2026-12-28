@@ -88,13 +88,17 @@ class SiteLogTest(unittest.TestCase):
 
     def test_reasons_for_no_verdict(self):
         outside = "An error occurred outside of a test run: /sandbox/a.test.ts: x is undefined\n/sandbox/b.test.ts: y"
-        crash = "Test runner crashed. Tried twice to restart it without any luck. Last time the error message was: E"
-        lines = self.log("x\nx\nx", *({**mutant(line, 1, 2, "y", "RuntimeError"), "statusReason": reason}
-                                      for line, reason in ((1, outside), (2, crash), (3, outside))))
-        self.assertEqual(lines[-3:], [
+        gave_up = "Test runner crashed. Tried twice to restart it without any luck. Last time the error message was: "
+        crash = gave_up + "ChildProcessCrashedError: Child process [pid 7] exited unexpectedly with exit code 1"
+        failed = gave_up + "Error: TypeError: Cannot convert object to primitive value\n    at String"
+        lines = self.log("x\nx\nx\nx", *({**mutant(line, 1, 2, "y", "RuntimeError"), "statusReason": reason}
+                                      for line, reason in ((1, outside), (2, crash), (3, outside), (4, failed))))
+        self.assertEqual(lines[-4:], [
             "Total 0 0 0",
             "UNREADABLE a.ts: 2 mutant(s) without a verdict, a test file failed outside its tests: x is undefined (line 1, 3)",
             "UNREADABLE a.ts: 1 mutant(s) without a verdict, the test process died (line 2)",
+            "UNREADABLE a.ts: 1 mutant(s) without a verdict, "
+            "the test run failed: TypeError: Cannot convert object to primitive value (line 4)",
         ])
 
     def test_descriptions(self):
