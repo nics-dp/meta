@@ -9,12 +9,16 @@
 // error instead of a verdict. Quotes and backticks are printed as ' because a
 // waiver quotes the mutation and the issue shows it as code.
 import { readFileSync } from 'node:fs'
+import { relative } from 'node:path'
 
 const [report, file] = process.argv.slice(2)
 const STATUS = { Killed: 'KILLED', Timeout: 'KILLED', Survived: 'SURVIVED', NoCoverage: 'UNCOVERED' }
 const LIMIT = 60
 
-const { source, mutants } = JSON.parse(readFileSync(report, 'utf8')).files[file] ?? { source: '', mutants: [] }
+// The report names a file by its path from the working directory, and leaves
+// out a file without mutants.
+const { files } = JSON.parse(readFileSync(report, 'utf8'))
+const { source, mutants } = files[relative('', file)] ?? { source: '', mutants: [] }
 const lines = source.split(/\r\n|\n|\r/)
 
 function originalText({ start, end }) {

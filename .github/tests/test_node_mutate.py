@@ -104,6 +104,19 @@ class SiteLogTest(unittest.TestCase):
     def test_file_without_mutants(self):
         self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
 
+    def test_other_spellings_of_the_file(self):
+        for file in ("./a.ts", "src/../a.ts", str(Path.cwd().resolve() / "a.ts")):
+            self.assertEqual(self.log("x", mutant(1, 1, 2, "y", "Survived"), file=file)[-1], "Total 0 1 0", file)
+
+
+class StartTest(unittest.TestCase):
+    def test_cdpath(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "usage_"))}
+        run = subprocess.run(["bash", str(ATOM.relative_to(ROOT))], cwd=ROOT, env={**env, "CDPATH": "."},
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("nothing to mutate", run.stdout)
+
 
 class ProjectTest(unittest.TestCase):
     def setUp(self):

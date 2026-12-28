@@ -30,7 +30,7 @@
 # done: one that hits its job's timeout leaves none.
 
 set -euo pipefail
-lib=$(cd "$(dirname "$0")/../lib" && pwd -P)
+lib=$(CDPATH='' cd "$(dirname "$0")/../lib" && pwd -P)
 # shellcheck disable=SC1091
 source "$lib/quality-tools"
 
