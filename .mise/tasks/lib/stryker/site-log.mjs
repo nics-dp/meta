@@ -26,12 +26,13 @@ function originalText({ start, end }) {
   return `${lines[start.line - 1].slice(start.column - 1)} … ${lines[end.line - 1].slice(0, end.column - 1)}`
 }
 
-function plain(text, limit) {
+function plain(text) {
   const line = text.replace(/["`]/g, "'").replace(/\s+/g, ' ').trim()
-  return line.length > limit ? `${line.slice(0, limit)}…` : line
+  return line.length > LIMIT ? `${line.slice(0, LIMIT)}…` : line
 }
 
-function describe({ location, replacement }, limit = LIMIT) {
+/** The code before and after the mutation. */
+function change({ location, replacement }) {
   const original = originalText(location)
   const before = original.split(' ')
   const after = replacement.split(' ')
@@ -39,20 +40,23 @@ function describe({ location, replacement }, limit = LIMIT) {
   const [i] = changed
   // One operator changed inside a longer expression: name the operator alone.
   if (before.length === after.length && changed.length === 1 && /^\W+$/.test(before[i] + after[i])) {
-    return `${plain(before[i], limit)} -> ${plain(after[i], limit)}`
+    return [before[i], after[i]]
   }
-  return `${plain(original, limit)} -> ${plain(replacement, limit)}`
+  return [original, replacement]
 }
 
-// A waiver names a mutation by its text: two on one line that differ only after
-// the limit are printed in full.
-const seen = {}
-for (const mutant of mutants) {
-  const site = `${mutant.location.start.line} ${describe(mutant)}`
-  seen[site] = (seen[site] ?? 0) + 1
+// A waiver names a mutation by its text, which leaves out what plain() drops:
+// different mutations on one line with the same text are numbered.
+const named = {}
+function describe(mutant) {
+  const [before, after] = change(mutant)
+  const text = `${plain(before)} -> ${plain(after)}`
+  const same = (named[`${mutant.location.start.line} ${text}`] ??= [])
+  const code = JSON.stringify([before, after])
+  if (!same.includes(code)) same.push(code)
+  const nth = same.indexOf(code) + 1
+  return nth > 1 ? `${text} (${nth})` : text
 }
-const text = (mutant) =>
-  describe(mutant, seen[`${mutant.location.start.line} ${describe(mutant)}`] > 1 ? Infinity : LIMIT)
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 /** Why a mutant has no verdict, from the reason Stryker gives. */
@@ -60,9 +64,9 @@ function unjudged({ statusReason = 'no reason given' }) {
   // Stryker words every run it had to give up this way, not only a dead process.
   const gaveUp = /^Test runner crashed\..*?the error message was: (?:Error: )?(.*)/.exec(statusReason)
   if (gaveUp && /exited unexpectedly|out of memory|has crashed/.test(gaveUp[1])) return 'the test process died'
-  if (gaveUp) return `the test run failed: ${plain(gaveUp[1], LIMIT)}`
+  if (gaveUp) return `the test run failed: ${plain(gaveUp[1])}`
   const outside = /^An error occurred outside of a test run: (?:\S+\.[cm]?[jt]sx?: )?(.*)/.exec(statusReason)
-  return outside ? `a test file failed outside its tests: ${plain(outside[1], LIMIT)}` : plain(statusReason, LIMIT)
+  return outside ? `a test file failed outside its tests: ${plain(outside[1])}` : plain(statusReason)
 }
 const without = new Map()
 for (const mutant of mutants
@@ -74,7 +78,7 @@ for (const mutant of mutants
     const reason = unjudged(mutant)
     without.set(reason, [...(without.get(reason) ?? []), mutant.location.start.line])
   }
-  console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${text(mutant)}`)
+  console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${describe(mutant)}`)
 }
 console.log(`Total ${Object.values(count).join(' ')}`)
 for (const [reason, at] of without) {

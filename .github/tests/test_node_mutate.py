@@ -40,6 +40,11 @@ export default defineConfig({ plugins: [vue()] })
 """
 VUE = """<script setup lang="ts">
 const props = withDefaults(defineProps<{ kind?: string }>(), { kind: 'plain' })
+const emit = defineEmits(['pick'])
+const open = defineModel<boolean>('open', { default: false })
+const slots = defineSlots<{ default(): unknown }>()
+defineOptions({ inheritAttrs: false })
+defineExpose({ pick: (n: number) => emit('pick', n + 1), close: () => (open.value = !slots.default) })
 const LIMIT = 1 + 2
 const big = LIMIT > 2 // mutate:equivalent "> -> >=" "LIMIT > 2 -> true" LIMIT is 3
 </script>
@@ -117,12 +122,15 @@ class SiteLogTest(unittest.TestCase):
             "a.ts:5 'q ${'r'}' -> ''",
         ])
 
-    def test_long_mutations_a_waiver_must_tell_apart(self):
-        same = "x" * 70
-        lines = self.log(f"f('{same}1', '{same}2')", mutant(1, 3, 76, "''", "Survived"),
+    def test_mutations_a_waiver_must_tell_apart(self):
+        lines = self.log("f('a b', 'a  b', 'a b')", mutant(1, 3, 8, "''", "Killed"),
+                         mutant(1, 10, 16, "''", "Survived"), mutant(1, 18, 23, "''", "Killed"))
+        self.assertEqual([line.split(":1 ")[1] for line in lines[:-1]],
+                         ["'a b' -> ''", "'a b' -> '' (2)", "'a b' -> ''"])
+        long = "x" * 70
+        lines = self.log(f"f('{long}1', '{long}2')", mutant(1, 3, 76, "''", "Survived"),
                          mutant(1, 78, 151, "''", "Survived"))
-        self.assertEqual([line.split(" ", 2)[2] for line in lines[:-1]],
-                         [f"a.ts:1 '{same}1' -> ''", f"a.ts:1 '{same}2' -> ''"])
+        self.assertEqual([line.split("… ")[1] for line in lines[:-1]], ["-> ''", "-> '' (2)"])
 
     def test_file_without_mutants(self):
         self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
@@ -233,15 +241,18 @@ class RealRunTest(ProjectTest):
             "a.ts": "export const a = 1\n",
             "[ab].ts": "export const over = (n: number) => n > 1\n",
             "old.cjs": "module.exports = { over: (n) => n > 1 }\n",
+            "named.ts": "const defineModel = (n: number) => n\nexport const four = defineModel(2 + 2)\n",
             "lone.ts": "export const lone = (n: number) => n > 1\n",
             "all.test.ts": "import { expect, test } from 'vitest'\nimport { over } from './[ab]'\n"
-                           "import old from './old.cjs'\n"
+                           "import old from './old.cjs'\nimport { four } from './named'\n"
+                           "test('named', () => expect(four).toBe(4))\n"
                            "test('over', () => expect([over(2), old.over(2)]).toEqual([true, true]))\n",
         })
         # A name that is also a pattern, and a file Node's own loader reads.
         # The shell reads the first name as a pattern for itself.
-        code, out, report = self.run_atom("src/[[]ab].ts src/old.cjs", QUALITY_MUTATE_MAX_WORKERS="2")
+        code, out, report = self.run_atom("src/[[]ab].ts src/old.cjs src/named.ts", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertEqual(code, 1, out)
+        self.assertIn("KILLED    src/named.ts:2 + -> -", out)
         self.assertRegex(report, r"(?s)src/\[ab\]\.ts \(exit 3\).*Total 3 2 0.*src/old\.cjs \(exit 3\).*Total 4 2 0")
         # A file no test imports: its mutants are uncovered.
         code, out, report = self.run_atom("src/lone.ts", QUALITY_MUTATE_MAX_WORKERS="2")
@@ -253,9 +264,10 @@ class RealRunTest(ProjectTest):
         code, out, report = self.run_atom("src/Box.vue", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertIn("== src/Box.vue (exit 0)", report, out)
         self.assertEqual(code, 0, out)
-        self.assertIn("KILLED    src/Box.vue:3 + -> -", out)
-        self.assertIn("WAIVED    src/Box.vue:4 > -> >=  # LIMIT is 3", report)
-        self.assertNotIn("src/Box.vue:2 ", out)
+        self.assertIn("KILLED    src/Box.vue:8 + -> -", out)
+        self.assertIn("WAIVED    src/Box.vue:9 > -> >=  # LIMIT is 3", report)
+        # Lines 2 to 7 are compiler macros.
+        self.assertNotRegex(out, r"src/Box\.vue:[2-7] ")
 
 
 if __name__ == "__main__":

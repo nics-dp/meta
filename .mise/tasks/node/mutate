@@ -10,7 +10,9 @@
 
 # Stryker instruments the files once, runs the vitest tests that import them,
 # and then judges each mutant by the tests that reached it, so an uncovered
-# mutant is reported, not run. In a .vue file it mutates the <script> blocks,
+# mutant is reported, not run. Vite has to see the import: a test that reaches
+# a file only through a path built at run time does not count for it, as with
+# `vitest related`. In a .vue file it mutates the <script> blocks,
 # not the template. A surviving mutant or a failing first run fails the atom,
 # except a survivor waived on its own line by a `mutate:equivalent` comment; a
 # stale or malformed waiver fails it too (lib/mutate-waive.py). A mutant whose
