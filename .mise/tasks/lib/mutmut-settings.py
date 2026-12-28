@@ -14,7 +14,8 @@ from pathlib import Path
 
 path, tests, files = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 # TOML takes a table once, so the project's own is kept under another name.
-text = re.sub(r"^\[tool\.mutmut\]", "[tool.mutmut-project]", path.read_text(encoding="utf-8"), flags=re.M)
+HEADER = re.compile(r"""^[ \t]*\[[ \t]*(["']?)tool\1[ \t]*\.[ \t]*(["']?)mutmut\2[ \t]*\]""", re.M)
+text = HEADER.sub("[tool.mutmut-project]", path.read_text(encoding="utf-8"))
 settings = tomllib.loads(text).get("tool", {}).get("mutmut-project", {}) | {
     "source_paths": ["."],
     # A process a test starts in the mutants directory reads these settings again

@@ -266,7 +266,7 @@ class PyMutateTest(unittest.TestCase):
 
     def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
         before = (
-            '[tool.mutmut]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+            '  [tool . "mutmut"]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
         )
         (self.repo / "pyproject.toml").write_text(before)
         self.mutate(
