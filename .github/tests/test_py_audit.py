@@ -1,0 +1,109 @@
+"""Run the py:audit atom against a stub pip-audit that replays a canned report.
+
+Run with: python3 .github/tests/test_py_audit.py
+The stub writes the canned JSON report for the first call and records the
+arguments of the second, so each case asserts what gets ignored.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ATOM = ROOT / ".mise/tasks/py/audit"
+STUB = """#!/usr/bin/env bash
+if [ "$1" = python ]; then
+  shift
+  exec "$STUB_PYTHON" "$@"
+fi
+if [ "$2" = --format ]; then
+  cat "$STUB_REPORT" > "$5"
+  exit "$STUB_REPORT_RC"
+fi
+printf '%s\\n' "$@" > "$STUB_ARGS"
+"""
+
+
+def vuln(id, fix_versions, aliases=()):
+    return {
+        "id": id,
+        "fix_versions": fix_versions,
+        "aliases": list(aliases),
+        "description": "",
+    }
+
+
+def run_atom(report, rc=1):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "runner").write_text(STUB)
+        (tmp / "runner").chmod(0o755)
+        (tmp / "report").write_text(report)
+        env = dict(
+            os.environ,
+            PY_RUNNER=str(tmp / "runner"),
+            STUB_PYTHON=sys.executable,
+            STUB_REPORT=str(tmp / "report"),
+            STUB_REPORT_RC=str(rc),
+            STUB_ARGS=str(tmp / "args"),
+        )
+        result = subprocess.run(
+            ["bash", str(ATOM)], check=False, env=env, capture_output=True, text=True
+        )
+        args = (tmp / "args").read_text().split() if (tmp / "args").exists() else None
+    return result, args
+
+
+def report(*packages):
+    return json.dumps(
+        {
+            "dependencies": [
+                {"name": n, "version": "1", "vulns": v} for n, v in packages
+            ],
+            "fixes": [],
+        }
+    )
+
+
+class PyAuditTests(unittest.TestCase):
+    def test_ignores_only_advisories_without_a_fix(self):
+        result, args = run_atom(
+            report(
+                ("pillow", [vuln("CVE-2026-137940", [], ["GHSA-rr9w-vmjp-9cg9"])]),
+                ("filelock", [vuln("CVE-2026-144352", ["4.3.0"])]),
+            )
+        )
+        self.assertEqual(args, ["pip-audit", "--ignore-vuln", "CVE-2026-137940"])
+        self.assertIn("::warning::no published fix for CVE-2026-137940", result.stdout)
+
+    def test_id_with_a_fix_in_another_package_still_gates(self):
+        _, args = run_atom(
+            report(
+                ("a", [vuln("CVE-2026-1", [], ["GHSA-aaaa-bbbb-cccc"])]),
+                ("b", [vuln("PYSEC-2026-1", ["2.0"], ["GHSA-aaaa-bbbb-cccc"])]),
+            )
+        )
+        self.assertEqual(args, ["pip-audit"])
+
+    def test_unreadable_report_ignores_nothing(self):
+        for text in (
+            "",
+            "not json",
+            '{"dependencies": [{"vulns": [{"id": "CVE-2026-1"}]}]}',
+        ):
+            with self.subTest(text=text):
+                _, args = run_atom(text)
+                self.assertEqual(args, ["pip-audit"])
+
+    def test_clean_report_audits_once(self):
+        result, args = run_atom(report(("a", [])), rc=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(args)
+
+
+if __name__ == "__main__":
+    unittest.main()
