@@ -265,7 +265,9 @@ class PyMutateTest(unittest.TestCase):
                 self.assertTrue(any(r.startswith(word) for r in report), report)
 
     def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
-        before = '[tool.mutmut]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+        before = (
+            '[tool.mutmut]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+        )
         (self.repo / "pyproject.toml").write_text(before)
         self.mutate(
             self.ADD,
@@ -278,6 +280,7 @@ class PyMutateTest(unittest.TestCase):
         call = json.loads(call)
         self.assertEqual(call["settings"]["only_mutate"], ["pkg/calc.py"])
         self.assertEqual(call["settings"]["disable_mutation_types"], ["string"])
+        self.assertEqual(call["settings"]["source_paths"], ["."])
         self.assertEqual(call["settings"]["pytest_add_cli_args_test_selection"], ["tests"])
         self.assertEqual(call["args"], ["--max-children", "3"])
         # mutmut refuses a mutants_dir that is the current directory, also in a

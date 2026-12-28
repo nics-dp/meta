@@ -109,20 +109,8 @@ functions=()
 for f in "${files[@]}"; do
   if grep -qE '(^|[[:space:]])def[[:space:]]' "$f"; then functions+=("$f"); fi
 done
-# A process a test starts in the mutants directory reads these settings again
-# from there, where mutants_dir must still not name the directory it is in.
-{
-  printf 'source_paths = ["."]\nmutants_dir = "../mutants/tree"\n'
-  printf 'process_isolation = "forkserver"\nforkserver_warmup = "none"\ntimeout_constant = 4\n'
-  printf "pytest_add_cli_args_test_selection = ['%s']\n" "$PY_TEST_PATHS"
-  printf 'only_mutate = [\n'
-  printf "  '%s',\n" ${functions[@]+"${functions[@]}"}
-  printf ']\n'
-} > "$work/settings"
-# A project may keep settings of its own, such as disable_mutation_types.
-grep -q '^\[tool\.mutmut\]' "$work/project/pyproject.toml" || printf '\n[tool.mutmut]\n' >> "$work/project/pyproject.toml"
-sed "/^\[tool\.mutmut\]/r $work/settings" "$work/project/pyproject.toml" > "$work/pyproject.toml"
-mv "$work/pyproject.toml" "$work/project/pyproject.toml"
+"${PY_RUNNER_ARR[@]}" python "$lib/mutmut-settings.py" "$work/project/pyproject.toml" "$PY_TEST_PATHS" \
+  ${functions[@]+"${functions[@]}"}
 
 status=0
 : > "$work/mutmut.log"
