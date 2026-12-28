@@ -83,7 +83,19 @@ class SiteLogTest(unittest.TestCase):
         lines = self.log("x", *(mutant(1, 1, 2, "y", s) for s in statuses))
         self.assertEqual([line.split()[0] for line in lines[:-2]],
                          ["KILLED", "KILLED", "SURVIVED", "UNCOVERED", "ERRORED", "ERRORED"])
-        self.assertEqual(lines[-2:], ["Total 2 1 1", "Errored 2"])
+        self.assertEqual(lines[-2:], [
+            "Total 2 1 1", "UNREADABLE a.ts: 2 mutant(s) without a verdict, no reason given (line 1, 1)"])
+
+    def test_reasons_for_no_verdict(self):
+        outside = "An error occurred outside of a test run: /sandbox/a.test.ts: x is undefined\n/sandbox/b.test.ts: y"
+        crash = "Test runner crashed. Tried twice to restart it without any luck. Last time the error message was: E"
+        lines = self.log("x\nx\nx", *({**mutant(line, 1, 2, "y", "RuntimeError"), "statusReason": reason}
+                                      for line, reason in ((1, outside), (2, crash), (3, outside))))
+        self.assertEqual(lines[-3:], [
+            "Total 0 0 0",
+            "UNREADABLE a.ts: 2 mutant(s) without a verdict, a test file failed outside its tests: x is undefined (line 1, 3)",
+            "UNREADABLE a.ts: 1 mutant(s) without a verdict, the test process died (line 2)",
+        ])
 
     def test_descriptions(self):
         source = "a.b === 'x' && c\nf(() => {\n  g()\n})\nconst t = `q ${\"r\"}`\n"
@@ -145,13 +157,18 @@ class ProjectTest(unittest.TestCase):
 
 @unittest.skipIf(shutil.which("node") is None, "no node on PATH")
 class FailedRunTest(ProjectTest):
+    path = os.environ["PATH"]
+
     def stub(self, stryker):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         (bin_dir / "bun").write_text(BUN)
         (bin_dir / "bun").chmod(0o755)
+        # mise exec node@<version> -- node <arguments>
+        (bin_dir / "mise").write_text(f'#!/bin/bash\nexport STUB_MISE=$2\nexec {shutil.which("node")} "${{@:5}}"\n')
+        (bin_dir / "mise").chmod(0o755)
         (self.tmp / "stryker.js").write_text(stryker)
-        return self.run_atom("src/a.ts src/b.ts", PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        return self.run_atom("src/a.ts src/b.ts", PATH=f"{bin_dir}{os.pathsep}{self.path}",
                              STUB_STRYKER=str(self.tmp / "stryker.js"))
 
     def test_failing_first_run(self):
@@ -174,6 +191,22 @@ class FailedRunTest(ProjectTest):
         self.assertIn("did not take exactly the 2 file(s)", out)
         self.assertIn("== src/b.ts (exit 1)", report)
 
+
+    def test_mutant_without_a_verdict(self):
+        report = {"files": {"src/a.ts": {"source": "x", "mutants": [mutant(1, 1, 2, "y", "RuntimeError")]}}}
+        code, out, report = self.stub(
+            f"require('fs').writeFileSync('target/stryker/mutation.json', {json.dumps(json.dumps(report))});"
+            "console.log('Found 2 of 9 file(s) to be mutated.')")
+        self.assertEqual(code, 1, out)
+        self.assertIn("== src/a.ts (exit 0)\nTotal 0 0 0\nUNREADABLE src/a.ts: 1 mutant(s) without a verdict", report)
+
+    def test_no_node_in_the_project(self):
+        self.path = "/usr/bin:/bin"
+        if shutil.which("node", path=self.path):
+            self.skipTest("the system has a node")
+        code, out, _ = self.stub("console.log('ran by', process.env.STUB_MISE); process.exit(1)")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"ran by node@24\.")
 
     def test_project_without_tests(self):
         code, out, report = self.stub("console.log('Found 2 of 9 file(s) to be mutated.')")

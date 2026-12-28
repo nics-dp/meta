@@ -3,7 +3,7 @@
 //
 //   <STATUS> <file>:<line> <original> -> <mutant>
 //   Total <killed> <survived> <uncovered>
-//   Errored <count>, when there is one
+//   UNREADABLE <file>: <count> mutant(s) without a verdict, <reason> (line <lines>)
 //
 // A timed-out mutant is KILLED. ERRORED is a mutant whose test run ended in an
 // error instead of a verdict. Quotes and backticks are printed as ' because a
@@ -55,14 +55,25 @@ const text = (mutant) =>
   describe(mutant, seen[`${mutant.location.start.line} ${describe(mutant)}`] > 1 ? Infinity : LIMIT)
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
-let errored = 0
+/** Why a mutant has no verdict, from the reason Stryker gives. */
+function unjudged({ statusReason = 'no reason given' }) {
+  if (statusReason.startsWith('Test runner crashed')) return 'the test process died'
+  const outside = /^An error occurred outside of a test run: (?:\S+\.[cm]?[jt]sx?: )?(.*)/.exec(statusReason)
+  return outside ? `a test file failed outside its tests: ${plain(outside[1], LIMIT)}` : plain(statusReason, LIMIT)
+}
+const without = new Map()
 for (const mutant of mutants
   .filter(({ status }) => status !== 'Ignored')
   .sort((a, b) => a.location.start.line - b.location.start.line || a.location.start.column - b.location.start.column)) {
   const status = STATUS[mutant.status] ?? 'ERRORED'
   if (status in count) count[status] += 1
-  else errored += 1
+  else {
+    const reason = unjudged(mutant)
+    without.set(reason, [...(without.get(reason) ?? []), mutant.location.start.line])
+  }
   console.log(`${status.padEnd(9)} ${file}:${mutant.location.start.line} ${text(mutant)}`)
 }
 console.log(`Total ${Object.values(count).join(' ')}`)
-if (errored) console.log(`Errored ${errored}`)
+for (const [reason, at] of without) {
+  console.log(`UNREADABLE ${file}: ${at.length} mutant(s) without a verdict, ${reason} (line ${at.join(', ')})`)
+}

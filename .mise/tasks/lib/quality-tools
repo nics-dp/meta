@@ -1054,7 +1054,7 @@ quality_mutate_file() {
 
 # quality_mutate_report <file> <site log> <status> <report>: the part of
 # quality_mutate_file after the run, which node:mutate calls with the site log
-# it makes from Stryker's report (its Errored line counts the mutants whose
+# it makes from Stryker's report (its UNREADABLE lines list the mutants whose
 # test run gave no verdict).
 quality_mutate_report() {
   local file=$1 one=$2 code=$3 report=$4 verdict=""
@@ -1101,7 +1101,7 @@ quality_mutate_report() {
   {
     echo "== $file (exit $code)"
     [ -n "$verdict" ] && printf '%s\n' "$verdict"
-    grep -E '^(Total|Errored) ' "$one" || true
+    grep -E '^(Total|UNREADABLE) ' "$one" || true
   } >> "$report"
   # After every file: a run that hits the job timeout still leaves the files it
   # finished, without the title line of a finished report.

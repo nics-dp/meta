@@ -130,8 +130,6 @@ jobs:
                   elif m := re.match(r"Total\s+(\d+)\s+\d+\s+(\d+)\b", line):
                       c["killed"] += int(m[1])
                       c["uncovered"] += int(m[2])
-                  elif m := re.match(r"Errored (\d+)$", line):
-                      c["errored"] += int(m[1])
 
 
           def find_report(job_name):
@@ -161,7 +159,7 @@ jobs:
               elif path:
                   name = job["name"]
               check = re.sub(r" \d+/\d+$", "", name)
-              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, errored=0, skipped=0, broken=0))
+              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, skipped=0, broken=0))
               before = len(crap) + sum(map(len, survivors.values())) + len(problems)
               if text and text.startswith("### CRAP "):
                   parse_crap(text, check, c)
@@ -185,8 +183,6 @@ jobs:
                   parts = [f"{c['over']} 個函式超過 {c['threshold']}"]
               elif c["mutated"]:
                   parts = [f"存活 {c['survived']}", f"killed {c['killed']}", f"沒有測試走到 {c['uncovered']}"]
-                  if c["errored"]:
-                      parts.append(f"執行出錯、無法判定 {c['errored']}")
                   if c["skipped"]:
                       parts.append(f"跳過 {c['skipped']} 個檔案")
               if c["broken"]:

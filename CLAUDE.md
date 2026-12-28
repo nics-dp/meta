@@ -263,7 +263,9 @@ before changing any of these; the mechanism is in the code, the history in
   `vue-macros.mjs` leaves compiler-macro arguments alone, `original-source.mjs`
   gives a test that reads a source file as text the uninstrumented one, and
   `site-log.mjs` counts a mutant whose test run errored as neither killed nor
-  survived. → the header comment of `.mise/tasks/node/mutate`; regression suite
+  survived but lists it as UNREADABLE, which fails the atom. The atom does not
+  declare Node under `#MISE tools=`: mise would run the tests on that version
+  instead of the one the project pins. → the header comment of `.mise/tasks/node/mutate`; regression suite
   `python3 .github/tests/test_node_mutate.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of

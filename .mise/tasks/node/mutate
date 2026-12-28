@@ -14,8 +14,8 @@
 # not the template. A surviving mutant or a failing first run fails the atom,
 # except a survivor waived on its own line by a `mutate:equivalent` comment; a
 # stale or malformed waiver fails it too (lib/mutate-waive.py). A mutant whose
-# test run ended in an error got no verdict: it is logged as ERRORED and counts
-# as neither killed nor survived. Outside a pull request, with no files named
+# test run ended in an error got no verdict: it counts as neither killed nor
+# survived, and fails the atom with an UNREADABLE line. Outside a pull request, with no files named
 # and no --all, there is nothing to mutate. --all takes hours on a large
 # package: run it sharded, on a schedule.
 #
@@ -79,6 +79,11 @@ if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
   args=(--concurrency "$QUALITY_MUTATE_MAX_WORKERS")
 fi
 
+# The tests run on the project's own Node, as in node:test; a version under
+# `#MISE tools=` would replace that one. This is for a project without any.
+node=(node)
+command -v node > /dev/null || node=(mise exec node@24.24.0 -- node)
+
 tool=target/stryker
 report=$(mktemp)
 log=$(mktemp)
@@ -96,7 +101,7 @@ bun install --cwd "$tool" --omit=peer --minimum-release-age=604800 --silent
 mutate=$(printf '%s\n' "${files[@]}" | sed 's/[[*?(]/[&]/g' | paste -sd , -)
 run_stryker() {
   code=0
-  node "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.mjs" \
+  "${node[@]}" "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.mjs" \
     --mutate "$mutate" ${args[@]+"${args[@]}"} 2>&1 | tee "$log" || code=1
 }
 run_stryker
@@ -118,12 +123,14 @@ elif [ "$code" -eq 0 ] && ! grep -qE "Found ${#files[@]} of [0-9]+ file\(s\) to 
   code=1
 fi
 
+failed=0
 for f in "${files[@]}"; do
   echo "==> $f"
   status=$code
   if [ "$code" -eq 0 ]; then
-    node "$tool/site-log.mjs" "$tool/mutation.json" "$f" > "$log"
+    "${node[@]}" "$tool/site-log.mjs" "$tool/mutation.json" "$f" > "$log"
     ! grep -q '^SURVIVED' "$log" || status=3
+    ! grep -q '^UNREADABLE' "$log" || failed=1
   else
     : > "$log"
   fi
@@ -131,4 +138,8 @@ for f in "${files[@]}"; do
 done
 
 quality_summary "Mutation testing$(quality_shard_label)" "$report"
-quality_mutate_exit node:mutate
+quality_mutate_exit node:mutate || exit 1
+if [ "$failed" -ne 0 ]; then
+  echo "node:mutate: mutants without a verdict (see UNREADABLE lines)" >&2
+fi
+exit "$failed"
