@@ -31,8 +31,8 @@ and the polyrepo map before judging blast radius).
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
   `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
-  atoms, and `memory-cap`, the per-run memory cap `go:mutate` puts in front
-  of each test command mutator runs.
+  atoms, `gremlins-sites.py`, which turns gremlins' report into the site log
+  that pass reads, and `memory-cap`, a per-run memory cap no atom uses now.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -168,7 +168,7 @@ before changing any of these; the mechanism is in the code, the history in
   `go:dead-code` atom header. → the module docstring of
   `.github/scripts/lib-dead-code.py`; regression suite
   `python3 .github/tests/test_lib_dead_code.py`.
-- `go:crap` / `go:mutate`, `py:crap` / `py:mutate` and `node:crap` /
+- `go:crap`, `py:crap` / `py:mutate` and `node:crap` /
   `node:mutate` run crapper and mutator through `uvx` from the default branch of
   each project (`lib/quality-tools`; neither publishes releases, so nothing is
   pinned). Each reads coverage
@@ -177,20 +177,7 @@ before changing any of these; the mechanism is in the code, the history in
   without the test tags, and an unfolded -coverpkg profile undercounts), plus
   each nested Go module's own `go test ./...` (a tracked go.mod one or two
   levels down, outside vendor/, test/, testdata/), because its files are scored
-  but the root's run cannot reach them; go:mutate judges those files with the
-  nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
-  go:mutate judges a file with its package's own tests and the mirrored
-  `test/<package>`; a package with tests of its own also gets each ancestor
-  package's tests, mirror or not, and, when it has no mirror, the nearest
-  `test/<ancestor>` in its place, because a repository may keep a package
-  tree's tests at its top only. Whether a directory holds a test is go list's
-  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file, and an
-  ancestor or ancestor-mirror directory mutator's worker cannot build (it
-  embeds, or depends on a package that embeds, on the path from the module
-  root to the mutated package, or it depends on a package under a directory
-  the worker does not link) is left out. Do not
-  narrow this to the package alone: every mutant only those tests kill would
-  be reported as survived.
+  but the root's run cannot reach them; `GO_TEST_NESTED=off` opts out.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
@@ -214,30 +201,21 @@ before changing any of these; the mechanism is in the code, the history in
   template literal as a waiver.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
   `python3 .github/tests/test_quality_shard.py`,
-  `python3 .github/tests/test_mutate_waivers.py`,
-  `python3 .github/tests/test_go_test_selection.py`.
-- `go:mutate` runs every test run mutator starts (the baseline and each
-  mutant) in a cgroup v2 child of its own capped at `QUALITY_MUTATE_MEMORY_MAX`
-  (`lib/memory-cap`): a mutant whose tests allocate without bound is
-  OOM-killed and counted killed instead of taking the runner down, which a
-  lower `--max-workers` does not prevent. The cap is per run, not per job;
-  only the cgroup writes use root (`sudo -n`), so the test command keeps its
-  user, directory and environment. Where the host cannot cap (macOS, cgroup
-  v1, no passwordless sudo) the runs go uncapped after one notice, never
-  failing the atom. → `quality_memory_cap_setup` in
-  `.mise/tasks/lib/quality-tools`; regression suite
-  `python3 .github/tests/test_mutate_memory_cap.py`.
-- `go:mutate` gives each file a GOCACHE of its own and removes it when the
-  file is done. mutator builds in a fresh `run-<uuid>` worker directory, and
-  the go command keys a build on its directory, so worker builds never hit the
-  shared cache and only pile up in it (about a gigabyte per worker per file on
-  a large module) until the runner's disk is full. `-trimpath` would share the
-  cache but changes `runtime.Caller` paths that tests use to find files.
-  The private cache starts as hard links to the shared one: an empty one
-  compiles every dependency again for each file, and a shard then runs out of
-  its job's time.
+  `python3 .github/tests/test_mutate_waivers.py`.
+- `go:mutate` runs gremlins, pinned in its `#MISE tools=` header to a commit of
+  gremlins' main branch because no release has `--shard` yet; `renovate.json`
+  offers nothing below v0.11.0. Its shards split mutants, not files, so a file
+  with a `mutate:equivalent` waiver is judged in several shards: each shard
+  lists every mutant once more and leaves the waivers of the others alone.
+  `lib/gremlins-sites.py` names a mutant by its operators (`> -> >=`), which is
+  what a waiver quotes; gremlins has no constant, boolean or `!` mutants, so a
+  waiver that names one is stale. Only a failing or timed-out test counts as a
+  kill: a mutant without a verdict (over `QUALITY_MUTATE_MEMORY_MAX`, or tests
+  that failed before they reached it) fails the atom as an UNREADABLE line.
+  The coverage run is the baseline and covers the whole project directory, not
+  `GO_TEST_PATHS`.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
-  `python3 .github/tests/test_go_mutate_root.py`.
+  `python3 .github/tests/test_go_mutate.py`.
 - mutator decodes each test run's output as strict UTF-8 and crashes on any
   other byte (a mutant that splits a multibyte character makes a failing test
   print one), so `quality_mutate_file` hands it the test command through
