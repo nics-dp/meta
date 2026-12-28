@@ -78,9 +78,11 @@ class QualityReportTests(unittest.TestCase):
             f.rename(self.tmp / "quality-reports" / f.name)
 
     def build(self, *jobs):
-        """jobs: (name, conclusion). Returns the findings count and the issue body."""
+        """jobs: (name, conclusion); a name starting with "caller" is the full one the API lists.
+        Returns the findings count and the issue body."""
         listed = [
-            {"name": f"{n} / {n}", "status": "completed", "conclusion": c, "html_url": "https://x.invalid/job"}
+            {"name": n if n.startswith("caller") else f"{n} / {n}", "status": "completed", "conclusion": c,
+             "html_url": "https://x.invalid/job"}
             for n, c in jobs
         ]
         listed.append({"name": "report / report", "status": "in_progress", "conclusion": None, "html_url": ""})
@@ -140,6 +142,35 @@ class QualityReportTests(unittest.TestCase):
         self.assertIn("[Cut short](https://x.invalid/job)：cancelled，只有部分結果", body)
         self.assertIn("[Never uploaded](https://x.invalid/job)：success，沒有結果", body)
         self.assertNotIn("[Empty shard]", body)
+
+    def test_skipped_job_is_not_clean(self):
+        findings, body = self.build(("caller", "skipped"))
+        self.assertEqual(findings, 1)
+        self.assertIn("[caller](https://x.invalid/job)：skipped，沒有結果", body)
+
+    def test_job_without_a_report_does_not_take_another_jobs(self):
+        self.upload("Mutation 0/2", mutation("SURVIVED b.ts:1 0 -> 1"))
+        findings, body = self.build(
+            ("caller a / 後端 / Mutation 0/2", "success"), ("caller b / Mutation 0/2", "failure"))
+        self.assertEqual(findings, 2)
+        self.assertIn("- `b.ts`（1）：`:1` `0 -> 1`\n", body)
+        self.assertIn("[caller a / 後端 / Mutation 0/2](https://x.invalid/job)：success，沒有結果", body)
+        findings, body = self.build(("caller a / Mutation 0/2", "success"), ("caller b / Mutation 0/2", "success"))
+        self.assertEqual(findings, 2)
+        self.assertNotIn("`b.ts`", body)
+
+    def test_failed_crapper_does_not_report_the_previous_scores(self):
+        (self.tmp / ".metrics").mkdir()
+        (self.tmp / ".metrics/crap.edn").write_text(crap(("Old", "m/a", 9, 0.0, 90.0)))
+        report = self.tmp / "quality-report.txt"
+        script = (
+            f'set -euo pipefail; source "{ROOT}/.mise/tasks/lib/quality-tools"; '
+            "quality_crapper() { echo partial; return 1; }; quality_crap_score go:crap 30 '' a.go"
+        )
+        r = subprocess.run(["bash", "-c", script], cwd=self.tmp, capture_output=True, text=True, check=False,
+                           env=dict(os.environ, QUALITY_REPORT=str(report), GITHUB_STEP_SUMMARY=str(self.tmp / "s")))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(report.read_text(), "### CRAP (threshold 30)\npartial\n")
 
     def test_rerun_without_a_report_replaces_the_previous_one(self):
         self.upload("Go CRAP", crap(("Old", "m/a", 9, 0.0, 90.0)))
