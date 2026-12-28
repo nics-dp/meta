@@ -70,7 +70,7 @@ func Add(a, b int) int { return a + b }
 
 def mutant(line, column, width, kind, status, file="internal/calc/calc.go", n=1, **extra):
     return {"id": f"{file}:F:{kind}#{n}", "line": line, "column": column, "end_line": line,
-            "end_column": column + width, "type": kind, "status": status, **extra}
+            "end_column": column + width, "type": kind, "status": status, "package": "ex.com/m/internal/calc", **extra}
 
 
 def report(*mutants, baseline="passed", reason=""):
@@ -249,12 +249,20 @@ class GoMutateTest(unittest.TestCase):
         self.run_atom(expect=1, answers={"repo": {"exit": 1}})
         self.assertIn("UNREADABLE ex.com/m: gremlins exited 1", self.out.read_text())
         self.run_atom(expect=1, answers={"repo": {"report": report(
-            mutant(**BOUNDARY, status="ERRORED", reason="memory_limit", reason_detail="3.1 GiB"),
+            mutant(**BOUNDARY, status="ERRORED", reason="not_reached", reason_detail="TestMax failed"),
             mutant(**PLUS, status="KILLED"))}})
         text = self.out.read_text()
-        self.assertIn("UNREADABLE internal/calc/calc.go:4 > -> >=: ERRORED memory_limit 3.1 GiB\n", text)
+        self.assertIn("UNREADABLE internal/calc/calc.go:4 > -> >=: ERRORED not_reached TestMax failed\n", text)
         self.assertNotIn("STALE", text)
         self.assertRegex(text, r"\nTotal +1 +0 +0 +1 +100\.0%\n")
+
+    def test_memory_limit_is_a_kill_only_where_other_mutants_fit(self):
+        self.write("internal/calc/calc.go", CALC.split("//mutate")[0] + "\n\t\treturn a\n\t}\n\treturn b\n}\n\nfunc Add(a, b int) int { return a + b }\n")
+        over = mutant(**PLUS, status="ERRORED", reason="memory_limit", reason_detail="it used 3140 MiB of 3072 MiB")
+        self.run_atom(answers={"repo": {"report": report(over, mutant(**NEGATION, status="KILLED"))}})
+        self.assertRegex(self.out.read_text(), r"\nTotal +2 +0 +0 +2 +100\.0%\n")
+        self.run_atom(expect=1, answers={"repo": {"report": report(over)}})
+        self.assertIn("UNREADABLE internal/calc/calc.go:10 + -> -: ERRORED memory_limit", self.out.read_text())
 
 
 class OperatorTest(unittest.TestCase):

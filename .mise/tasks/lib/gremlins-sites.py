@@ -13,12 +13,13 @@ of that name, both in the log lines and under <logs>, where the log of
 with the mutant spelled as its operators, which is how a `mutate:equivalent`
 waiver names it, and the log ends with a Total line.
 
-    KILLED     the tests failed, or ran past their timeout
+    KILLED     the tests failed, ran past their timeout, or went over the
+               memory limit that other mutants of the package stayed under
     SURVIVED   the tests that reach it passed
     UNCOVERED  no test reaches it
     ERRORED    gremlins has no verdict: the tests failed before they reached
-               the mutant, went over the memory limit, or never got to run in
-               the time their build is given
+               the mutant, never got to run in the time their build is given,
+               or go over the memory limit whatever the mutant
     ELSEWHERE  the mutant is another shard's. Only for a file that holds a
                waiver, from <all.json>, a dry run of the whole module: without
                it a waiver would read as stale in every shard but one
@@ -85,12 +86,18 @@ def main(argv):
         print(f"gremlins: the unmutated tests failed: {report['baseline'].get('reason', '')}")
         return 2
 
+    # Tests that a verdict shows to fit the memory limit go over it only because
+    # of the mutant, such as a loop that appends forever.
+    fits = {m["package"] for _, m in mutations(report) if m["status"] in ("KILLED", "RUN TIMED OUT", "LIVED")}
     sites = defaultdict(list)  # file -> [(line, column, status, mutant)]
     mine = set()
     for file, mutant in mutations(report):
         mine.add(mutant["id"])
         if mutant["status"] not in UNTESTED:
-            sites[file].append((mutant["line"], mutant["column"], STATUS[mutant["status"]], mutant))
+            status = STATUS[mutant["status"]]
+            if mutant.get("reason") == "memory_limit" and mutant["package"] in fits:
+                status = "KILLED"
+            sites[file].append((mutant["line"], mutant["column"], status, mutant))
     sources = {}
 
     def source(file):
