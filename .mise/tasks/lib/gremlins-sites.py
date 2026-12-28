@@ -115,7 +115,8 @@ def main(argv):
         lines = source(file).split(b"\n")
         count = Counter(status for _, _, status, _ in found)
         out = []
-        for line, _, status, mutant in sorted(found, key=lambda site: site[:2]):
+        # The ID last, so every shard lists two mutants of one place alike.
+        for line, _, status, mutant in sorted(found, key=lambda site: (*site[:2], site[3]["id"])):
             site = f"{label}{file}:{line} {describe(mutant, lines)}"
             out.append(f"{status:<9} {site}")
             if status == "ERRORED":

@@ -172,6 +172,7 @@ class GoMutateTest(unittest.TestCase):
         self.assertEqual({(c["cgo"], a) for c in self.calls() for a in c["args"] if a.startswith("--coverpkg")},
                          {("0", "--coverpkg=./...")})
         self.assertEqual(self.mutated(self.calls()[1], ["g.go", "deep/er/d.go"]), ["g.go"])
+        self.write("tools/gen/g.go", 'package x\n\nvar X = 1 + 2 //mutate:equivalent "+ -> -" not judged here\n')
         out = self.run_atom(answers=answers, GO_TEST_NESTED="off")
         self.assertEqual([Path(c["cwd"]).name for c in self.calls()], ["repo"])
         self.assertIn("== tools/gen/g.go SKIPPED: ", out)
@@ -235,6 +236,11 @@ class GoMutateTest(unittest.TestCase):
             with self.subTest(own=own):
                 self.run_atom(expect=expect, usage_shard="0/2",
                               answers={"repo": {"report": report(mutant(**own, status="LIVED")), "all": every}})
+        # Named once per site, the second one passes whatever the other shard finds,
+        # and so does the unsharded run with the first one killed.
+        self.write("a.go", 'package a\n\nvar x = a + b + c //mutate:equivalent "+ -> -" "+ -> -" b is zero\n')
+        self.run_atom(usage_shard="0/2", answers={"repo": {"report": report(mutant(**second, status="LIVED")), "all": every}})
+        self.run_atom(answers={"repo": {"report": report(mutant(**first, status="KILLED"), mutant(**second, status="LIVED"))}})
 
     def test_failing_tests_are_a_baseline_failure_not_kills(self):
         self.write("internal/calc/calc.go", CALC)

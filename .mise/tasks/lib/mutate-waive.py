@@ -47,7 +47,9 @@ A site the log has as ELSEWHERE (another shard tests it) or ERRORED (the tool
 has no verdict for it) uses up one of its waivers without a line here: nothing
 shows that waiver is stale. The log then lists a line's sites in column order,
 so every shard gives the same sites the waivers of a mutation named fewer
-times than the line has it.
+times than the line has it. A shard cannot know that an ELSEWHERE site was
+killed and left its waiver free, so it reports a survivor an unsharded run
+would waive; naming the mutation once per site passes in both.
 
 Sites are matched by line number alone: the log names the file from mutator's
 root, <source> from the working directory, and one call covers one file. The

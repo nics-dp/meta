@@ -8,10 +8,9 @@
 #USAGE flag "--all" help="Mutate every Go source file, not only a pull request's changes"
 #USAGE flag "--shard <shard>" help="Test only this share of the mutants, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
-# gremlins is pinned to a commit of its main branch: --shard landed there on
-# 2026-12-22 and no release has it yet (v0.10.2 does not). Move to a tag at
-# the first release that lists --shard, v0.11.0 by its milestone; renovate.json
-# offers nothing older.
+# gremlins is pinned to a commit of its main branch, for --shard, which the
+# v0.10 releases do not have. The pin moves to a tag once renovate.json's
+# allowedVersions for gremlins has one.
 #
 # gremlins runs the project's tests once for coverage, which is also the
 # baseline (a failing test stops the module, and no mutant is judged), then
@@ -201,6 +200,7 @@ mutate_gremlins() (
 # runs them. The deepest module holding a file is its module, so children come
 # before their parents.
 rest=("${files[@]}")
+judged=()
 while IFS= read -r m; do
   mine=() others=()
   for f in ${rest[@]+"${rest[@]}"}; do
@@ -217,10 +217,12 @@ while IFS= read -r m; do
     done
     continue
   fi
+  judged+=("${mine[@]}")
   GOWORK=off mutate_module "$m" "$(quality_go_nested_mod "$m")" "${mine[@]}"
 done < <(git -c core.quotePath=false ls-files -- '*/go.mod' | sed 's|/go\.mod$||' | LC_ALL=C sort -r)
 
 if [ "${#rest[@]}" -gt 0 ]; then
+  judged+=("${rest[@]}")
   mutate_module . "$GO_TEST_MOD" "${rest[@]}"
 fi
 
@@ -238,7 +240,7 @@ while IFS= read -r f; do
   code=0
   if grep '^SURVIVED' "$log"; then code=3; fi
   quality_mutate_judge "$f" "$log" "$code" "$report"
-done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
+done < <(printf '%s\n' ${judged[@]+"${judged[@]}"} | awk 'NF' | LC_ALL=C sort -u)
 
 if [ -s "$logs/unjudged" ]; then
   sed 's/^/UNREADABLE /' "$logs/unjudged" | tee -a "$report"
