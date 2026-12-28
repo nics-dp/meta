@@ -7,7 +7,8 @@ name: Quality Report
 #
 # It reads the quality-report-* artifacts that mise-task.yml uploads under
 # `quality_report: true`, and the run's job list, so a job that left no report
-# (a crash, a failing coverage run) is reported instead of read as clean. Every
+# (a crash, a failing coverage run) is reported instead of read as clean. The
+# calling run therefore holds scan jobs only, each with a `name` of its own. Every
 # run rewrites the same open issue; a run with nothing to report closes it. A
 # clean run with no open issue writes and posts nothing.
 #
@@ -48,6 +49,10 @@ jobs:
   report:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A scan started by hand next to the scheduled one must not open a second issue.
+    concurrency:
+      group: quality-report-issue
+      cancel-in-progress: false
     permissions:
       actions: read
       issues: write
@@ -82,20 +87,26 @@ jobs:
           # Every job this one needs has completed; the only one still running is this one.
           jobs = [j for p in pages for j in p["jobs"] if j["status"] == "completed" and j["conclusion"] != "skipped"]
 
-          CRAP_ROW = re.compile(r"^(.*\S)\s+(\S+)\s+(\d+)\s+([\d.]+%|N/A)\s+([\d.]+)$")
+          # crapper's metrics file, which quality_crap_score appends to the table: the
+          # table rounds to one decimal, so a score just over the threshold reads as equal.
+          CRAP_ENTRY = re.compile(
+              r'^\s*\{:name "((?:[^"\\]|\\.)*)", :namespace "((?:[^"\\]|\\.)*)", '
+              r':complexity (\d+), :coverage (nil|[\d.]+), :crap ([\d.]+)\}$')
           checks = {}      # check name without its shard -> counters
           crap = []        # (score, function, namespace, cc, coverage, check)
           survivors = {}   # file -> [mutation, ...]
           problems = []    # what kept a file or a job from being judged
+          skipped = []     # files mutator cannot build; by design not a finding
 
 
           def parse_crap(text, check, c):
               threshold = float(re.match(r"### CRAP \(threshold (\d+)", text)[1])
               c["threshold"] = f"{threshold:g}"
               for line in text.splitlines():
-                  m = CRAP_ROW.match(line)
+                  m = CRAP_ENTRY.match(line)
                   if m and float(m[5]) > threshold:
-                      crap.append((float(m[5]), m[1], m[2], m[3], m[4], check))
+                      coverage = "N/A" if m[4] == "nil" else f"{float(m[4]):.1f}%"
+                      crap.append((float(m[5]), m[1], m[2], m[3], coverage, check))
                       c["over"] += 1
 
 
@@ -106,37 +117,46 @@ jobs:
                           problems.append(f"`{m[1]}`：基準測試失敗，mutant 沒有執行")
                       elif m[2] not in ("0", "3"):
                           problems.append(f"`{m[1]}`：mutator 以 exit {m[2]} 結束")
-                  elif line.startswith("SURVIVED "):
-                      where, _, mutation = line[len("SURVIVED "):].strip().partition(" ")
-                      file, _, number = where.rpartition(":")
-                      survivors.setdefault(file, []).append(f"`:{number}` `{mutation}`")
+                  elif m := re.match(r"SURVIVED\s+(.+?):(\d+)\s+(.+)$", line):
+                      survivors.setdefault(m[1], []).append(f"`:{m[2]}` `{m[3]}`")
                       c["survived"] += 1
-                  elif line.startswith(("STALE ", "MALFORMED ", "UNREADABLE ")):
+                  elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
                       problems.append(f"`{line}`")
-                  elif re.match(r"== .+ SKIPPED: ", line):
+                  elif m := re.match(r"== (.+) SKIPPED: (.+)$", line):
+                      skipped.append(f"`{m[1]}`：{m[2]}")
                       c["skipped"] += 1
-                  elif line.startswith("Total "):
-                      killed, _, uncovered = (int(n) for n in line.split()[1:4])
-                      c["killed"] += killed
-                      c["uncovered"] += uncovered
+                  # A function may be called Total too; its next column is a namespace.
+                  elif m := re.match(r"Total\s+(\d+)\s+\d+\s+(\d+)\b", line):
+                      c["killed"] += int(m[1])
+                      c["uncovered"] += int(m[2])
+
+
+          def find_report(job_name):
+              # A called job shows as "<caller's job name> / <name>", and either may hold " / ".
+              parts = job_name.split(" / ")
+              for i in range(1, len(parts)):
+                  name = " / ".join(parts[i:])
+                  safe = re.sub(r'[\[\]\\/:*?"<>|]', "-", name)
+                  path = temp / "quality-reports" / f"quality-report-{safe}.txt"
+                  if path.is_file():
+                      return name, path.read_text(errors="replace")
+              return parts[-1], None
 
 
           for job in jobs:
-              name = job["name"].split(" / ")[-1]
+              name, text = find_report(job["name"])
               check = re.sub(r" \d+/\d+$", "", name)
               c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, skipped=0, broken=0))
-              report = temp / "quality-reports" / f"quality-report-{re.sub(r'[^A-Za-z0-9._-]', '-', name)}.txt"
-              text = report.read_text(errors="replace") if report.is_file() else ""
               before = len(crap) + sum(map(len, survivors.values())) + len(problems)
-              if text.startswith("### CRAP "):
+              if text and text.startswith("### CRAP "):
                   parse_crap(text, check, c)
               elif text:
                   c["mutated"] = True
                   parse_mutation(text, c)
               found = len(crap) + sum(map(len, survivors.values())) + len(problems) - before
               # A finished report starts with its title. A shard may hold no file, so a job
-              # that succeeded without a report is clean.
-              if job["conclusion"] != "success" and not (text.startswith("### ") and found):
+              # that succeeded with an empty report is clean.
+              if text is None or (job["conclusion"] != "success" and not (text.startswith("### ") and found)):
                   c["broken"] += 1
                   state = "只有部分結果" if text else "沒有結果"
                   problems.append(f"[{name}]({job['html_url']})：{job['conclusion']}，{state}")
@@ -176,6 +196,8 @@ jobs:
           if survivors:
               details += ["", "## 存活的 mutant", ""]
               details += [f"- `{f}`（{len(m)}）：{'、'.join(m)}" for f, m in sorted(survivors.items(), key=lambda i: (-len(i[1]), i[0]))]
+          if skipped:
+              details += ["", "## 跳過的檔案", "", "mutator 無法建置，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
           size = sum(len(line) + 1 for line in body)
           for i, line in enumerate(details):
               size += len(line) + 1

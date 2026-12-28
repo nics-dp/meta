@@ -839,6 +839,8 @@ quality_crap_score() {
   quality_crapper --use-existing-coverage --threshold "$threshold" "$@" > "$report" || status=$?
   cat "$report"
   quality_summary "CRAP (threshold $threshold$scope)$(quality_shard_label)" "$report"
+  # The table rounds to one decimal; quality-report.yml reads the scores here.
+  [ -z "${QUALITY_REPORT:-}" ] || cat .metrics/crap.edn >> "$QUALITY_REPORT" || true
   rm -f "$report"
   if [ "$status" -eq 2 ] && [ "${usage_report_only:-false}" = "true" ]; then
     echo "$atom: worst score above $threshold (report only)"

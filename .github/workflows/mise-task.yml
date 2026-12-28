@@ -676,11 +676,15 @@ jobs:
         env:
           NAME: ${{ inputs.name != '' && inputs.name || inputs.task }}
         run: |
-          name="quality-report-${NAME//[^A-Za-z0-9._-]/-}"
+          # The characters an artifact name or upload-artifact's path glob cannot hold.
+          name="quality-report-${NAME//[][\\\/:*?\"<>|]/-}"
           # The file carries the job's name too: quality-report.yml unpacks every
-          # artifact into one directory.
+          # artifact into one directory. An empty one is uploaded when the task left
+          # none, so a re-run never leaves the previous attempt's report in place.
           if [ -f "$RUNNER_TEMP/quality-report.txt" ]; then
             mv "$RUNNER_TEMP/quality-report.txt" "$RUNNER_TEMP/$name.txt"
+          else
+            : > "$RUNNER_TEMP/$name.txt"
           fi
           printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
 
@@ -690,7 +694,7 @@ jobs:
         with:
           name: ${{ steps.quality-report.outputs.name }}
           path: ${{ runner.temp }}/${{ steps.quality-report.outputs.name }}.txt
-          if-no-files-found: ignore
+          if-no-files-found: error
           overwrite: true
           retention-days: 7
 

@@ -234,8 +234,8 @@ before changing any of these; the mechanism is in the code, the history in
   a large module) until the runner's disk is full. `-trimpath` would share the
   cache but changes `runtime.Caller` paths that tests use to find files.
   The private cache starts as hard links to the shared one: an empty one
-  compiles every dependency again for each file, which ran sharded jobs past
-  their 90-minute limit.
+  compiles every dependency again for each file, and a shard then runs out of
+  its job's time.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate_root.py`.
 - mutator decodes each test run's output as strict UTF-8 and crashes on any
@@ -252,7 +252,8 @@ before changing any of these; the mechanism is in the code, the history in
   posts the issue to Google Chat. A job without a report counts as a finding,
   so a shard that crashed or timed out never reads as clean. The consumers own
   the scan because their logs show source: this repository is public.
-  → the header comment of `quality-report.yml`.
+  → the header comment of `quality-report.yml`; regression suite
+  `python3 .github/tests/test_quality_report.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
@@ -523,6 +524,7 @@ consumer uses a contract.
 | `security-sarif.yml` / `scorecard.yml`                                                                              | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, otel-bundle, dcf-local-env, dcf-smoke (not dcf-mcp)                                                                                                                                                                                              |
 | `dependency-review.yml`                                                                                             | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, dcf-local-env                                                                                                                                                                                                              |
 | `mise-audit.yml`                                                                                                    | none: no consumer calls it yet                                                                                                                                                                                                                                                                                                               |
+| `quality-report.yml` | none yet: the weekly `quality-scan.yml` of each repository with CRAP and mutation atoms is to call it |
 | `go-dependency-submission.yml` / `node-dependency-submission.yml`                                                   | Go: libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-service, dcf-synth, otel-bundle. Node: dcf-platform `frontend/`, dcf-access `frontend/`, dcf-catalog `frontend/`                                                                                                                                                              |
 | `configs/*` fetched at atom runtime (`META_CONFIG_BASE`)                                                            | dcf-platform `frontend/` and dcf-catalog `frontend/` set `META_CONFIG_BASE` explicitly to the default; dcf-access `frontend/` relies on the default; dcf-platform `frontend/`, dcf-access `frontend/` and dcf-catalog `frontend/` commit the vitest / vite config and knip config that `node:test` / `node:knip` require                     |
 | `renovate-preset.json` via `github>nics-dp/meta:renovate-preset`                                                    | every consumer above except dcf-mcp, dcf-autoCICD and dcf-cfg-templates, which had no `renovate.json` on `origin/dev`; plus dcf-claude-plugins, which consumes the preset only (no `mise.toml`, no workflow calls)                                                                                                                           |
