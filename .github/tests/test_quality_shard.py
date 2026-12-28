@@ -4,10 +4,9 @@ Run with: python3 .github/tests/test_quality_shard.py
 The go: cases need a go toolchain on PATH (the atoms write real coverage with
 `go test`) and are skipped without one. A stub uvx stands in for crapper and
 mutator and records each call, so the cases check which files reach the tool
-without downloading either. For py: a stub PY_RUNNER passes the coverage
-import check, runs any other `python` through this interpreter and skips the
-coverage run; for node: a stub bunx writes the
-LCOV report vitest would.
+without downloading either. For py: a stub PY_RUNNER runs `python` through this
+interpreter, skips the coverage run and stands in for mutmut; for node: a stub
+bunx writes the LCOV report vitest would.
 
 lib/quality-tools: a shard spec is k/n with 0 <= k < n, anything else is an
 error; the shards of one n are disjoint, cover every file once (a repeated
@@ -55,8 +54,25 @@ PY_RUNNER = """#!/usr/bin/env bash
 [ "$*" = "python -c import coverage" ] && exit 0
 case "$1" in
   python) shift; exec "$STUB_PYTHON" "$@" ;;
-  *) exit 0 ;;
+  coverage) [ "$2" != lcov ] || : > "${!#}" ;;
+  --with) exec "$STUB_PYTHON" -c "$STUB_MUTMUT" "${!#}" ;;
 esac
+"""
+# In place of mutmut: records each file it is asked to mutate and leaves one
+# mutant of it, killed unless the case wants it to survive.
+MUTMUT = """import json, os, sys, tomllib
+from pathlib import Path
+project = Path(sys.argv[1])
+for name in tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]["only_mutate"]:
+    with open(os.environ["STUB_UVX_LOG"], "a") as f:
+        f.write(f"mutmut\\x1f{name}\\n")
+    at = project.parent / "mutants" / name
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.write_text("def x_f__mutmut_orig():\\n    return 1\\ndef x_f__mutmut_1():\\n    return 2\\n")
+    Path(f"{at}.spans").write_text(json.dumps({"spans": {"x_f__mutmut_orig": [1, 2], "x_f__mutmut_1": [3, 4]}}))
+    status = 0 if name == os.environ.get("STUB_SURVIVE") else 1
+    Path(f"{at}.meta").write_text(json.dumps(
+        {"exit_code_by_key": {"m.x_f__mutmut_1": status}, "source_span_by_key": {"m.x_f__mutmut_1": [2, 11, 2, 12]}}))
 """
 BUNX = """#!/usr/bin/env bash
 for a in "$@"; do
@@ -180,6 +196,7 @@ class AtomShardTest(unittest.TestCase):
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             STUB_UVX_LOG=str(self.log),
             STUB_PYTHON=sys.executable,
+            STUB_MUTMUT=MUTMUT,
             PY_RUNNER=str(self.bin / "py-runner"),
             GITHUB_STEP_SUMMARY=str(self.summary),
             GOWORK="off",
@@ -202,7 +219,7 @@ class AtomShardTest(unittest.TestCase):
         return [line.split("\x1f") for line in self.log.read_text().splitlines()]
 
     def mutated(self):
-        return [c[-1] for c in self.calls() if c[0] == "mutator"]
+        return [c[-1] for c in self.calls() if c[0] in ("mutator", "mutmut")]
 
     def scored(self):
         out = []
@@ -266,11 +283,12 @@ class AtomShardTest(unittest.TestCase):
         files = ["pkg/c.py", "pkg/a.py", "pkg/b.py", "pkg/d.py"]
         for f in files:
             self.write(f, "def f():\n    return 1\n")
+        self.write("pyproject.toml", "[project]\nname = 'x'\n")
         self.write("tests/test_a.py", "from pkg import a\n\n\ndef test_a():\n    assert a.f() == 1\n")
         self.track()
         return files
 
-    def test_py_mutate_hands_mutator_its_share(self):
+    def test_py_mutate_hands_mutmut_its_share(self):
         files = self.py_project()
         self.run_atom("py/mutate", usage_files=" ".join(files), usage_shard="2/3")
         self.assertEqual(self.mutated(), ["pkg/c.py"])

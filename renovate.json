@@ -236,6 +236,18 @@
     },
     {
       "customType": "regex",
+      "description": "Update the mutmut pin in the py:mutate task, which reads the files mutmut leaves in its mutants directory",
+      "managerFilePatterns": [
+        "/^\\.mise/tasks/py/mutate$/"
+      ],
+      "matchStrings": [
+        "MUTMUT_VERSION=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "mutmut",
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
       "description": "Update the deadcode pin (golang.org/x/tools) in the go:dead-code task",
       "managerFilePatterns": [
         "/^\\.mise/tasks/go/dead-code$/"
