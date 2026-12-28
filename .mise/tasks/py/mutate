@@ -100,23 +100,35 @@ mkdir "$work/project" "$work/logs"
 git -c core.quotePath=false ls-files -coz --exclude-standard \
   | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done \
   | tar --null -T - -cf - | tar -xf - -C "$work/project"
+# mutmut writes its imports even into a file without a function, and a test may
+# compare the text of such a file.
+functions=()
+for f in "${files[@]}"; do
+  if grep -qE '(^|[[:space:]])def[[:space:]]' "$f"; then functions+=("$f"); fi
+done
+# A process a test starts in the mutants directory reads these settings again
+# from there, where mutants_dir must still not name the directory it is in.
 {
-  printf '\n[tool.mutmut]\nsource_paths = ["."]\nmutants_dir = "../mutants"\n'
+  printf '\n[tool.mutmut]\nsource_paths = ["."]\nmutants_dir = "../mutants/tree"\n'
   printf 'process_isolation = "forkserver"\n'
   printf "pytest_add_cli_args_test_selection = ['%s']\n" "$PY_TEST_PATHS"
   printf 'only_mutate = [\n'
-  printf "  '%s',\n" "${files[@]}"
+  printf "  '%s',\n" ${functions[@]+"${functions[@]}"}
   printf ']\n'
 } >> "$work/project/pyproject.toml"
 
 status=0
-# shellcheck disable=SC2016 # expanded by the inner shell, from its arguments
-OMP_NUM_THREADS=1 "${PY_RUNNER_ARR[@]}" --with "mutmut==$MUTMUT_VERSION" \
-  sh -c 'cd "$1" && shift && exec mutmut run "$@"' sh "$work/project" ${workers[@]+"${workers[@]}"} \
-  > "$work/mutmut.log" 2>&1 || status=$?
+: > "$work/mutmut.log"
+# With an empty only_mutate mutmut would mutate every file.
+if [ "${#functions[@]}" -gt 0 ]; then
+  # shellcheck disable=SC2016 # expanded by the inner shell, from its arguments
+  OMP_NUM_THREADS=1 "${PY_RUNNER_ARR[@]}" --with "mutmut==$MUTMUT_VERSION" \
+    sh -c 'cd "$1" && shift && exec mutmut run "$@"' sh "$work/project" ${workers[@]+"${workers[@]}"} \
+    > "$work/mutmut.log" 2>&1 || status=$?
+fi
 # The progress line is redrawn after a carriage return, between what the test
 # runs print as they exit; only a failure needs more than its last state.
-sed 's/.*\r//' "$work/mutmut.log" | grep -v '🎉' | tail -n "$([ "$status" -eq 0 ] && echo 2 || echo 200)"
+sed -e 's/.*\r//' -e '/🎉/d' "$work/mutmut.log" | tail -n "$([ "$status" -eq 0 ] && echo 2 || echo 200)"
 
 if [ "$status" -ne 0 ] && grep -qE '^(Failed to run clean test|failed to collect stats)' "$work/mutmut.log"; then
   echo "== $PY_TEST_PATHS (exit 2)" >> "$report"
@@ -125,7 +137,7 @@ if [ "$status" -ne 0 ] && grep -qE '^(Failed to run clean test|failed to collect
 else
   # mutmut stops here when no test calls any function of these files.
   if grep -q 'could not find any test case for any mutant' "$work/mutmut.log"; then status=untested; fi
-  "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-sites.py" "$work/project" "$work/mutants" target/coverage/python/lcov.info \
+  "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-sites.py" "$work/project" "$work/mutants/tree" target/coverage/python/lcov.info \
     "$work/logs" "$status" "${files[@]}"
   for f in "${files[@]}"; do
     log=$work/logs/$f.log

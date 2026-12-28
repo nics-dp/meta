@@ -63,10 +63,11 @@ esac
 MUTMUT = """import json, os, sys, tomllib
 from pathlib import Path
 project = Path(sys.argv[1])
-for name in tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]["only_mutate"]:
+settings = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]
+for name in settings["only_mutate"]:
     with open(os.environ["STUB_UVX_LOG"], "a") as f:
         f.write(f"mutmut\\x1f{name}\\n")
-    at = project.parent / "mutants" / name
+    at = project / settings["mutants_dir"] / name
     at.parent.mkdir(parents=True, exist_ok=True)
     at.write_text("def x_f__mutmut_orig():\\n    return 1\\ndef x_f__mutmut_1():\\n    return 2\\n")
     Path(f"{at}.spans").write_text(json.dumps({"spans": {"x_f__mutmut_orig": [1, 2], "x_f__mutmut_1": [3, 4]}}))

@@ -17,8 +17,10 @@ so a double quote is written as a single one. The log ends with a Total line.
     KILLED     a test failed, or ran past its timeout
     SURVIVED   the tests that call the function passed, and <lcov> does not say
                the line is never run
-    UNCOVERED  no test calls the function, or <lcov> says no test runs the line
-    ERRORED    no verdict: the test run crashed, or never ran
+    UNCOVERED  no test runs the line
+    ERRORED    no verdict: the test run crashed or never ran, or mutmut knows no
+               test for a line <lcov> says the tests run. It matches a call by
+               module name, so a file loaded under another name ends up here
 
 <logs>/unjudged gets one line per file and cause of its ERRORED mutants.
 """
@@ -34,8 +36,10 @@ from pathlib import Path
 # "no tests"; the rest of the first line is a failing run and its timeouts.
 KILLED = {1, 3, 24, -24, 36, 152, 255}
 TIMEOUT = {24, -24, 36, 152, 255}
-UNCOVERED = {5, 33}
+NO_TESTS = 33
+UNCOVERED = {5, NO_TESTS}
 SURVIVED = 0
+FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 LONGEST = 80
 TOKEN = re.compile(r"\"\"|''|\d[\w.]*|\w+|\*\*=|//=|<<=|>>=|->|\*\*|//|<<|>>|[-+*/%&|^@<>=!:]=|\s+|.", re.S)
@@ -85,26 +89,31 @@ def read_hits(lcov):
 
 def statement_starts(source):
     """{line: first line of the innermost statement on it}: coverage.py counts a
-    statement at its first line only."""
+    statement at its first line only. A def counts as run once it is imported,
+    so its parameters go by the first statement of the body."""
     starts = {}
     statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
     for node in sorted(statements, key=lambda node: (node.lineno, -node.end_lineno)):
+        counted = node.lineno
+        if isinstance(node, FUNCTION):
+            counted = node.body[1 if ast.get_docstring(node) is not None and len(node.body) > 1 else 0].lineno
         for line in range(node.lineno, node.end_lineno + 1):
-            starts[line] = node.lineno
+            starts[line] = counted
     return starts
 
 
 def sites(source, mutated, spans, meta):
     """(line, description, exit code) of each mutant of one file."""
-    lines = mutated.splitlines(keepends=True)
+    # Not splitlines: it also breaks at a U+2028 inside a string literal.
+    lines = mutated.split("\n")
 
     def text(function):
         first, last = spans[function]
-        return "".join(lines[first - 1 : last]).split(function, 1)[1]
+        return "\n".join(lines[first - 1 : last]).split(function, 1)[1]
 
     line_offsets = [0]
-    for row in source.splitlines(keepends=True):
-        line_offsets.append(line_offsets[-1] + len(row))
+    for row in source.split("\n"):
+        line_offsets.append(line_offsets[-1] + len(row) + 1)
     for key, code in meta["exit_code_by_key"].items():
         mutant = key.rpartition(".")[2]
         function = mutant.rpartition("__mutmut_")[0]
@@ -120,6 +129,8 @@ def sites(source, mutated, spans, meta):
 
 
 def why(code, status):
+    if code in UNCOVERED:
+        return "tests run the line, but mutmut saw none of them call the function"
     if code is None:
         return f"not run, mutmut exited {status}"
     if code < 0:
@@ -134,27 +145,35 @@ def main(argv):
     totals = Counter()
     for file in argv[6:]:
         meta_path = mutants / f"{file}.meta"
-        if not meta_path.is_file():
-            unjudged.append(f"{file}: mutmut made no mutants, it exited {status}")
-            continue
         source = (project / file).read_text(encoding="utf-8")
-        meta = json.loads(meta_path.read_text())
-        spans = json.loads((mutants / f"{file}.spans").read_text())["spans"]
+        mutated, spans, meta = source, {}, {"exit_code_by_key": {}}
+        if any(isinstance(node, FUNCTION) for node in ast.walk(ast.parse(source))):
+            if not meta_path.is_file():
+                unjudged.append(f"{file}: mutmut made no mutants, it exited {status}")
+                continue
+            mutated = (mutants / file).read_text(encoding="utf-8")
+            if mutated == source:
+                # It writes its imports into every file it can parse.
+                unjudged.append(f"{file}: mutmut could not parse it")
+                continue
+            meta = json.loads(meta_path.read_text())
+            spans = json.loads((mutants / f"{file}.spans").read_text())["spans"]
         starts = statement_starts(source)
         count, errors, out = Counter(), defaultdict(list), []
-        for line, description, code in sorted(
-            sites(source, (mutants / file).read_text(encoding="utf-8"), spans, meta), key=lambda site: site[0]
-        ):
+        for line, description, code in sorted(sites(source, mutated, spans, meta), key=lambda site: site[0]):
             if code in KILLED:
                 verdict = "KILLED"
                 totals["timeout"] += code in TIMEOUT
-            elif code in UNCOVERED or status == "untested" or (code == SURVIVED and hits[file].get(starts.get(line, line)) == 0):
-                verdict = "UNCOVERED"
-            elif code == SURVIVED:
-                verdict = "SURVIVED"
             else:
-                verdict = "ERRORED"
-                errors[why(code, status)].append(line)
+                runs = hits[file].get(starts.get(line, line))
+                code = NO_TESTS if status == "untested" else code
+                if (code in UNCOVERED and not runs) or (code == SURVIVED and runs == 0):
+                    verdict = "UNCOVERED"
+                elif code == SURVIVED:
+                    verdict = "SURVIVED"
+                else:
+                    verdict = "ERRORED"
+                    errors[why(code, status)].append(line)
             count[verdict] += 1
             out.append(f"{verdict:<9} {file}:{line} {description}")
         for cause, at in errors.items():

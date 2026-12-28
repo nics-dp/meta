@@ -149,7 +149,7 @@ class PyMutateTest(unittest.TestCase):
     ADD = "def add(a, b):\n    c = a + b\n    if c > 9:\n        c = 9\n    return c\n"
 
     def test_each_exit_code_becomes_a_truthful_status(self):
-        lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,4\nDA:3,4\nDA:4,0\nDA:5,4\nend_of_record\n"
+        lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,4\nDA:3,4\nDA:4,0\nDA:5,0\nend_of_record\n"
         report = self.mutate(
             self.ADD,
             [("add", self.ADD, [
@@ -182,6 +182,19 @@ class PyMutateTest(unittest.TestCase):
         report = self.mutate(self.ADD, says="Traceback", exit=1)
         self.assertIn("UNREADABLE pkg/calc.py: mutmut made no mutants, it exited 1", report)
 
+    def test_a_file_mutmut_could_not_parse_is_reported(self):
+        # mutmut copies it as it is and says nothing.
+        files = {"code": self.ADD, "spans": {}, "meta": {"exit_code_by_key": {}, "source_span_by_key": {}}}
+        report = self.mutate(self.ADD, mutants={"pkg/calc.py": files})
+        self.assertIn("UNREADABLE pkg/calc.py: mutmut could not parse it", report)
+
+    def test_a_file_without_a_function_is_not_handed_to_mutmut(self):
+        for source, expect, word in [("LIMIT = 9\n", 0, "Total "), ('LIMIT = 9  #mutate:equivalent "9 -> 10" x\n', 1, "STALE ")]:
+            with self.subTest(source=source):
+                report = self.mutate(source, expect=expect)
+                self.assertTrue(any(r.startswith(word) for r in report), report)
+                self.assertFalse((self.tmp / "calls").exists())
+
     def test_a_failing_baseline_judges_nothing(self):
         for says in ("Failed to run clean test", "failed to collect stats. runner returned 1"):
             with self.subTest(says=says):
@@ -199,6 +212,20 @@ class PyMutateTest(unittest.TestCase):
         )
         self.assertRegex(report[-1], r"^Total +0 +0 +1 +1 +n/a$")
 
+    def test_a_call_mutmut_did_not_see_is_not_uncovered(self):
+        source = "def add(a, b=1):\n    return a + b\n"
+        mutants = [("b=1", "b=2", 33), ("a + b", "a - b", 33)]
+        # The def line runs at import, so it says nothing about a call.
+        lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,%d\nend_of_record\n"
+        report = self.mutate(source, [("add", source, mutants)], expect=0, lcov=lcov % 0)
+        self.assertRegex(report[-1], r"^Total +0 +0 +2 +2 +n/a$")
+        report = self.mutate(source, [("add", source, mutants)], lcov=lcov % 1)
+        self.assertIn(
+            "UNREADABLE pkg/calc.py: 2 mutant(s) without a verdict, tests run the line, "
+            "but mutmut saw none of them call the function (line 1, 2)",
+            report,
+        )
+
     def test_mutant_is_named_by_its_smallest_change_on_its_own_line(self):
         method = (
             "    def label(self, x):\n"
@@ -206,12 +233,13 @@ class PyMutateTest(unittest.TestCase):
             "                    x.name,\n"
             "                    x is self)\n"
         )
-        source = f"class Box:\n{method}\n\nclass Bag:\n{method}"
+        # U+2028 ends a line for str.splitlines, not for Python or mutmut.
+        source = f"SEPARATOR = '\u2028'\nclass Box:\n{method}\n\nclass Bag:\n{method}"
         mutants = [
-            ('"a b"', '"XXa bXX"', "3 a b -> XXa bXX"),
-            ('"a b"', "None", "3 'a b' -> None"),
-            ("x.name,\n                    ", "", "4 delete x.name,"),
-            ("is", "is not", "5 is -> is not"),
+            ('"a b"', '"XXa bXX"', "4 a b -> XXa bXX"),
+            ('"a b"', "None", "4 'a b' -> None"),
+            ("x.name,\n                    ", "", "5 delete x.name,"),
+            ("is", "is not", "6 is -> is not"),
         ]
         report = self.mutate(source, [("Box.label", method, [(old, new, 0) for old, new, _ in mutants])])
         self.assertEqual(
@@ -220,9 +248,9 @@ class PyMutateTest(unittest.TestCase):
         )
         # The same text in a second class is found at the second place.
         files = mutmut_files(source, "pkg.calc", [("Bag.label", method, [("is", "is not", 0)])])
-        files["meta"]["source_span_by_key"]["pkg.calc.xǁBagǁlabel__mutmut_1"] = [12, 22, 12, 24]
+        files["meta"]["source_span_by_key"]["pkg.calc.xǁBagǁlabel__mutmut_1"] = [13, 22, 13, 24]
         report = self.mutate(source, mutants={"pkg/calc.py": files})
-        self.assertIn("SURVIVED  pkg/calc.py:12 is -> is not", report)
+        self.assertIn("SURVIVED  pkg/calc.py:13 is -> is not", report)
 
     def test_a_waiver_names_the_mutant_as_the_report_does(self):
         body = 'def f(x):\n    return x or ""  #mutate:equivalent "%s" the caller drops it\n'
@@ -243,6 +271,11 @@ class PyMutateTest(unittest.TestCase):
         self.assertEqual(call["settings"]["only_mutate"], ["pkg/calc.py"])
         self.assertEqual(call["settings"]["pytest_add_cli_args_test_selection"], ["tests"])
         self.assertEqual(call["args"], ["--max-children", "3"])
+        # mutmut refuses a mutants_dir that is the current directory, also in a
+        # process a test starts inside the mutants directory.
+        mutants = Path("/work/project", call["settings"]["mutants_dir"])
+        inside = Path(os.path.normpath(mutants))
+        self.assertFalse(inside.is_relative_to(os.path.normpath(inside / call["settings"]["mutants_dir"])))
         self.assertEqual(call["files"], [".gitignore", "pkg/calc.py", "pyproject.toml", "tests/test_calc.py"])
         self.assertEqual((self.repo / "pyproject.toml").read_text(), before)
         self.assertFalse((self.repo / "mutants").exists())

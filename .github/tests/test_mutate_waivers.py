@@ -615,7 +615,7 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertIn("== a.go (exit 3)", report)
                 self.assertNotIn("WAIVED", report)
                 self.assertIn(
-                    "UNREADABLE a.go: mutator reported a surviving mutant the waiver pass could not read",
+                    "UNREADABLE a.go: the log has a surviving mutant the waiver pass could not read",
                     report,
                 )
 
