@@ -70,6 +70,7 @@ GRAMMARS = {
     ".jsx": "javascript",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".vue": "vue",
 }
 MARKER = "mutate:equivalent"
 # <STATUS> <file>:<line> <description>. The file may hold spaces. The lazy
@@ -85,6 +86,18 @@ class Waiver(NamedTuple):
     reason: str
 
 
+def scripts_only(tree, source: bytes) -> bytes:
+    """A .vue file with everything outside its <script> blocks blanked, so the
+    line numbers stay the file's."""
+    kept = bytearray(byte if byte in b"\r\n" else 0x20 for byte in source)
+    for element in tree.root_node.children:
+        if element.type == "script_element":
+            for node in element.children:
+                if node.type == "raw_text":
+                    kept[node.start_byte : node.end_byte] = source[node.start_byte : node.end_byte]
+    return bytes(kept)
+
+
 def line_comments(path: Path) -> list[tuple[int, str]]:
     """(1-based line, text) of every line comment in path, per its grammar."""
     from tree_sitter_language_pack import get_parser
@@ -93,7 +106,10 @@ def line_comments(path: Path) -> list[tuple[int, str]]:
     if grammar is None:
         raise ValueError(f"no grammar for a {path.suffix or 'suffixless'} file")
     opener = "#" if grammar == "python" else "//"
-    tree = get_parser(grammar).parse(path.read_bytes())
+    source = path.read_bytes()
+    if grammar == "vue":
+        grammar, source = "typescript", scripts_only(get_parser("vue").parse(source), source)
+    tree = get_parser(grammar).parse(source)
     found = []
     stack = [tree.root_node]
     while stack:
