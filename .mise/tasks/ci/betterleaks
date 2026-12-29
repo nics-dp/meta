@@ -49,10 +49,10 @@ set -euo pipefail
 # that introduced them, with the same fail-closed property; the user:pass@host
 # doc-example URI, scoped with condition = "AND" to the files that show it;
 # message-catalog copy, scoped with condition = "AND" to locales/*.toml values
-# that contain whitespace; dcf-cloud-env's Secret Manager entry names, NKEY user
-# public keys and password-generating command, scoped with condition = "AND" to
-# the files that hold them; and the GHAS-dismissed dev-only placeholder token in
-# the dcf-platform CLI (cli/).
+# that contain whitespace; dcf-cloud-env's Secret Manager entry names and
+# password-generating command, scoped with condition = "AND" to the files that
+# hold them; and the GHAS-dismissed dev-only placeholder token in the
+# dcf-platform CLI (cli/).
 #
 # The config is written to a temp file and passed via --config; it cannot sit as
 # a sibling .toml under .mise/tasks/ because mise would mis-parse it as a task
@@ -121,13 +121,6 @@ condition = "AND"
 paths = [ '''(^|/)charts/values/(dev|stg|prd)/[^/]+\.yaml$''' ]
 regexTarget = "secret"
 regexes = [ '''^(dev|stg|prd)-(pg-(app|postgres)|lldap-(admin|db))-password$''' ]
-
-[[allowlists]]
-description = "dcf-cloud-env: NKEY user public keys (U prefix; a seed starts with S and is still reported). condition=AND: only as the value of a component's key in the nats chart values"
-condition = "AND"
-paths = [ '''(^|/)charts/values/(dev|stg|prd)/nats\.yaml$''' ]
-regexTarget = "line"
-regexes = [ '''^\s*(platform|relay|access|catalog|service|synth|proxy): U[A-Z2-7]{55}\s*$''' ]
 
 [[allowlists]]
 description = "dcf-cloud-env: psql :'variable' in ALTER ROLE ... PASSWORD. Matched together with its psql quoting instead of as an org-wide literal"
