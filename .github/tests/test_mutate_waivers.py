@@ -466,6 +466,8 @@ class AtomWaiverTest(unittest.TestCase):
             "a.ts": ('const s = `\n${n + 1} //mutate:equivalent "+ -> -" why\n`\n', 2),
             "a.py": ('s = f"""\n{n + 1} # mutate:equivalent "+ -> -" why\n"""\n', 2),
             "a.tsx": ('const e = (\n  <p>{n + 1} //mutate:equivalent "+ -> -" why</p>\n)\n', 2),
+            "a.vue": ('<script lang="ts">\nconst t = <number>n\n</script>\n<script setup lang="tsx">\nconst e = (\n'
+                      '  <p>{n + 1} //mutate:equivalent "+ -> -" why</p>\n)\n</script>\n', 6),
             # No site at all: a string that documents the marker.
             "a.go": ('package a\n\nvar doc = `\n//mutate:equivalent "+ -> -" why\n`\n', 0),
             "b.py": ('def f():\n    """Doc.\n\n    # mutate:equivalent "+ -> -" why\n    """\n', 0),

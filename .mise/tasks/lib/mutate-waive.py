@@ -70,7 +70,6 @@ GRAMMARS = {
     ".jsx": "javascript",
     ".mjs": "javascript",
     ".cjs": "javascript",
-    ".vue": "vue",
 }
 MARKER = "mutate:equivalent"
 # <STATUS> <file>:<line> <description>. The file may hold spaces. The lazy
@@ -86,32 +85,42 @@ class Waiver(NamedTuple):
     reason: str
 
 
-def scripts_only(tree, source: bytes) -> bytes:
-    """A .vue file with everything outside its <script> blocks blanked, so the
-    line numbers stay the file's."""
-    kept = bytearray(byte if byte in b"\r\n" else 0x20 for byte in source)
+def vue_scripts(tree, source: bytes) -> list[tuple[str, bytes]]:
+    """(suffix its lang= stands for, text) of every <script> block of a .vue
+    file, the rest of the file blanked so the line numbers stay the file's."""
+    found = []
     for element in tree.root_node.children:
-        if element.type == "script_element":
-            for node in element.children:
-                if node.type == "raw_text":
-                    kept[node.start_byte : node.end_byte] = source[node.start_byte : node.end_byte]
-    return bytes(kept)
+        if element.type != "script_element":
+            continue
+        kept = bytearray(byte if byte in b"\r\n" else 0x20 for byte in source)
+        lang = "js"
+        for node in element.children:
+            if node.type == "raw_text":
+                kept[node.start_byte : node.end_byte] = source[node.start_byte : node.end_byte]
+            for attribute in node.children if node.type == "start_tag" else []:
+                name, _, value = attribute.text.decode("utf-8", "replace").partition("=")
+                if attribute.type == "attribute" and name.strip() == "lang":
+                    lang = value.strip().strip("\"'")
+        found.append((f".{lang}", bytes(kept)))
+    return found
 
 
 def line_comments(path: Path) -> list[tuple[int, str]]:
     """(1-based line, text) of every line comment in path, per its grammar."""
     from tree_sitter_language_pack import get_parser
 
-    grammar = GRAMMARS.get(path.suffix)
-    if grammar is None:
-        raise ValueError(f"no grammar for a {path.suffix or 'suffixless'} file")
-    opener = "#" if grammar == "python" else "//"
     source = path.read_bytes()
-    if grammar == "vue":
-        grammar, source = "typescript", scripts_only(get_parser("vue").parse(source), source)
-    tree = get_parser(grammar).parse(source)
+    parts = [(path.suffix, source)]
+    if path.suffix == ".vue":
+        parts = vue_scripts(get_parser("vue").parse(source), source)
+    opener = "#" if path.suffix == ".py" else "//"
     found = []
-    stack = [tree.root_node]
+    stack = []
+    for suffix, text in parts:
+        grammar = GRAMMARS.get(suffix)
+        if grammar is None:
+            raise ValueError(f"no grammar for a {suffix or 'suffixless'} file")
+        stack.append(get_parser(grammar).parse(text).root_node)
     while stack:
         node = stack.pop()
         if "comment" in node.type:
