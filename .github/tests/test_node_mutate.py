@@ -390,6 +390,35 @@ class RealRunTest(ProjectTest):
         # Another Vue function under a macro's name is not one.
         self.assertIn("KILLED    src/alias.ts:2 + -> -", out)
 
+    def test_a_waiver_does_not_change_the_name_it_quotes(self):
+        sources = {
+            "a.ts": "export const both = (a: number, b: number) =>\n  a > 1 &&@\n  b > 1\n"
+                    "export const all = (a: number, b: number) =>\n  [ //nolint:x@\n    a > 1,\n    b > 1,\n  ].every(Boolean)\n",
+            "Either.vue": '<script lang="ts">\nexport const either = (a: number, b: number) =>\n  (a > 1@\n    || b > 1)\n'
+                          "export default {}\n</script>\n",
+        }
+        self.project(**{
+            **{name: source.replace("@", "") for name, source in sources.items()},
+            "a.test.ts": "import { test } from 'vitest'\nimport { all, both } from './a'\nimport { either } from './Either.vue'\n"
+                         "test('called', () => { both(2, 2); all(2, 2); either(1, 1) })\n",
+        })
+        _, out, report = self.run_atom("src/a.ts src/Either.vue", QUALITY_MUTATE_MAX_WORKERS="2")
+        quoted = []
+        for name, source in sources.items():
+            lines = source.split("\n")
+            for number, line in enumerate(lines, 1):
+                if "@" in line:
+                    found = re.findall(rf"^SURVIVED  src/{re.escape(name)}:{number} (.*)$", report, re.MULTILINE)
+                    self.assertTrue(any("#" in mutation for mutation in found), out)
+                    quoted += [f"src/{name}:{number} {mutation}" for mutation in found]
+                    lines[number - 1] = line.replace("@", " //mutate:equivalent " + " ".join(f'"{m}"' for m in found) + " why")
+            (self.repo / "src" / name).write_text("\n".join(lines))
+        self.report.unlink()
+        _, out, report = self.run_atom("src/a.ts src/Either.vue", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertNotIn("STALE", report)
+        for mutation in quoted:
+            self.assertIn(f"WAIVED    {mutation}  # why", report)
+
     def test_a_disable_comment_does_not_pass(self):
         self.project(**{
             "a.ts": "// Stryker disable next-line all: Vue compiler macro\nexport const over = (n: number) => n > 1\n",
