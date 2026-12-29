@@ -49,8 +49,9 @@ set -euo pipefail
 # that introduced them, with the same fail-closed property; the user:pass@host
 # doc-example URI, scoped with condition = "AND" to the files that show it;
 # message-catalog copy, scoped with condition = "AND" to locales/*.toml values
-# that contain whitespace; and the GHAS-dismissed dev-only placeholder token in
-# the dcf-platform CLI (cli/).
+# that contain whitespace; Secret Manager entry names and NKEY user public keys,
+# scoped with condition = "AND" to dcf-cloud-env's chart values; and the
+# GHAS-dismissed dev-only placeholder token in the dcf-platform CLI (cli/).
 #
 # The config is written to a temp file and passed via --config; it cannot sit as
 # a sibling .toml under .mise/tasks/ because mise would mis-parse it as a task
@@ -112,6 +113,26 @@ condition = "AND"
 paths = [ '''(^|/)locales/[^/]+\.toml$''' ]
 regexTarget = "secret"
 regexes = [ '''\s''' ]
+
+[[allowlists]]
+description = "dcf-cloud-env chart values: the name of a Secret Manager entry, which starts with the environment and ends in -password, and an NKEY user public key (U prefix; the seed starts with S and is still reported). condition=AND: only inside charts/values/<env>/*.yaml"
+condition = "AND"
+paths = [ '''(^|/)charts/values/(dev|stg|prd)/[^/]+\.yaml$''' ]
+regexTarget = "secret"
+regexes = [
+  '''^(dev|stg|prd)(-[a-z]+)+-password$''',
+  '''^U[A-Z2-7]{55}$''',
+]
+
+[[allowlists]]
+description = "dcf-cloud-env: psql :'variable' in ALTER ROLE ... PASSWORD. Matched together with its psql quoting instead of as an org-wide literal"
+regexTarget = "match"
+regexes = [ '''^PASSWORD\s:'(app|db)_password';$''' ]
+
+[[allowlists]]
+description = "dcf-cloud-env: the command that generates the dev admin password, not its output"
+regexTarget = "secret"
+regexes = [ '''^Aa1\$\(openssl rand -hex 16\)$''' ]
 
 [[allowlists]]
 description = "Test fixture placeholders outside the test path rules: Python suites under scripts/tests (dcf-local-env) and a Go testutil helper (dcf-access). Anchored value filters, org-wide like the dev-stack defaults above"
