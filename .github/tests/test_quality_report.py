@@ -166,6 +166,14 @@ class QualityReportTests(unittest.TestCase):
         self.assertIn("not completed: Go Mutation 0/2 / Go Mutation 0/2", error)
         self.assertFalse((self.tmp / "quality-issue.md").exists())
 
+    def test_projects_with_the_same_path_keep_their_own_survivors(self):
+        jobs = ["Backend Mutation 0/2", "Backend Mutation 1/2", "CLI Mutation"]
+        for line, name in enumerate(jobs, 1):
+            self.upload(name, mutation(f"SURVIVED a.go:{line} 0 -> 1"))
+        _, body = self.build(*((name, "failure") for name in jobs))
+        self.assertIn("### Backend Mutation\n\n- `a.go`（2）：`:1` `0 -> 1`、`:2` `0 -> 1`\n\n"
+                      "### CLI Mutation\n\n- `a.go`（1）：`:3` `0 -> 1`\n", body)
+
     def test_skipped_job_is_not_clean(self):
         findings, body = self.build(("caller", "skipped"))
         self.assertEqual(findings, 1)

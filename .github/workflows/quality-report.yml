@@ -101,7 +101,7 @@ jobs:
               r':complexity (\d+), :coverage (nil|[\d.]+), :crap ([\d.]+)\}$')
           checks = {}      # check name without its shard -> counters
           crap = []        # (score, function, namespace, cc, coverage, check)
-          survivors = {}   # file -> [mutation, ...]
+          survivors = {}   # (check, file) -> [mutation, ...]; two projects may have the same path
           problems = []    # what kept a file or a job from being judged
           skipped = []     # files an atom leaves out by design, so not a finding
 
@@ -125,7 +125,7 @@ jobs:
                       elif m[2] not in ("0", "3"):
                           problems.append(f"{check}：`{m[1]}` 的 mutation 測試以 exit {m[2]} 結束")
                   elif m := re.match(r"SURVIVED\s+(.+?):(\d+)\s+(.+)$", line):
-                      survivors.setdefault(m[1], []).append(f"`:{m[2]}` `{m[3]}`")
+                      survivors.setdefault((check, m[1]), []).append(f"`:{m[2]}` `{m[3]}`")
                       c["survived"] += 1
                   elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
                       problems.append(f"{check}：`{line}`")
@@ -219,13 +219,15 @@ jobs:
           if skipped:
               skipped_section = ["", "## 跳過的檔案", "", "沒有跑 mutation testing，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
           if survivors:
-              files = sorted(survivors.items(), key=lambda i: (-len(i[1]), i[0]))
-              counts = [f"- `{f}`（{len(m)}）" for f, m in files]
+              files = sorted(survivors.items(), key=lambda i: (i[0][0], -len(i[1]), i[0][1]))
+              counts = [f"- `{f}`（{len(m)}）" for (_, f), m in files]
+              headings = {check: ["", f"### {check}", ""] for (check, _), _ in files}
               note = f"只有數量的檔案放不進 issue，mutant 見 [run]({run_url}) 各 job 的 summary。"
               # Every file keeps at least its count; the mutants fill the room that leaves.
-              room = BODY_LIMIT - sum(len(line) + 1 for line in [*body, *details, *skipped_section, *counts, "", "## 存活的 mutant", "", note, ""])
+              room = BODY_LIMIT - sum(len(line) + 1 for line in [*body, *details, *skipped_section, *counts, *sum(headings.values(), []), "", "## 存活的 mutant", "", note])
               listed, cut = [], False
-              for count, (_, m) in zip(counts, files):
+              for count, ((check, _), m) in zip(counts, files):
+                  listed += headings.pop(check, [])
                   mutants = f"：{'、'.join(m)}"
                   fits = len(mutants) <= room
                   if fits:
@@ -233,7 +235,7 @@ jobs:
                   else:
                       cut = True
                   listed.append(count + mutants if fits else count)
-              details += ["", "## 存活的 mutant", "", *([note, ""] if cut else []), *listed]
+              details += ["", "## 存活的 mutant", *(["", note] if cut else []), *listed]
           details += skipped_section
           size = sum(len(line) + 1 for line in body)
           for i, line in enumerate(details):
