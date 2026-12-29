@@ -140,6 +140,19 @@ class SiteLogTest(unittest.TestCase):
                          mutant(1, 78, 151, "''", "Survived"))
         self.assertEqual(len({line.split(":1 ")[1] for line in lines[:-1]}), 2)
 
+    def test_a_mark_where_the_text_leaves_something_out(self):
+        def name(source, start, end):
+            return self.log(source, mutant(1, start, end, "''", "Survived"))[0].split(":1 ")[1]
+
+        plain = name("f('a b')", 3, 8)
+        squeezed = name("f('a  b')", 3, 9)
+        long = name(f"f('{'x' * 70}')", 3, 75)
+        self.assertEqual(plain, "'a b' -> ''")
+        for marked in (squeezed, long):
+            self.assertRegex(marked, r" #[0-9a-f]{6}$")
+        self.assertTrue(squeezed.startswith(plain + " #"), squeezed)
+        self.assertNotEqual(squeezed, name("f('a   b')", 3, 10))
+
     def test_file_without_mutants(self):
         self.assertEqual(self.log("x", file="types.ts"), ["Total 0 0 0"])
 
@@ -166,13 +179,14 @@ class ProjectTest(unittest.TestCase):
         (self.repo / "src").mkdir(parents=True)
         self.report = self.tmp / "report.txt"
 
-    def run_atom(self, files, **extra):
+    def run_atom(self, files, keep=False, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "usage_"))}
         env.update(usage_files=files, QUALITY_REPORT=str(self.report), QUALITY_CRAPPER_REV="0" * 40,
                    QUALITY_MUTATOR_REV="0" * 40, **extra)
         run = subprocess.run(["bash", str(ATOM)], cwd=self.repo, env=env, capture_output=True, text=True)
-        self.assertFalse((self.repo / "target/stryker").exists(), "the atom removes what it installed")
-        return run.returncode, run.stdout + run.stderr, self.report.read_text()
+        if not keep:
+            self.assertFalse((self.repo / "target/stryker").exists(), "the atom removes what it installed")
+        return run.returncode, run.stdout + run.stderr, self.report.read_text() if self.report.exists() else ""
 
 
 @unittest.skipIf(shutil.which("node") is None, "no node on PATH")
@@ -227,6 +241,29 @@ class FailedRunTest(ProjectTest):
         code, out, _ = self.stub("console.log('ran by', process.env.STUB_MISE); process.exit(1)")
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r"ran by node@24\.")
+
+    def test_leftover_of_a_killed_run(self):
+        left = self.repo / "target/stryker"
+        left.mkdir(parents=True)
+        (left / ".node-mutate").touch()
+        (left / "old.txt").write_text("a killed run's")
+        code, out, report = self.stub("console.log('There were failed tests in the initial test run.'); process.exit(1)")
+        self.assertIn("== src/a.ts (exit 2)", report)
+
+    def test_a_folder_of_the_project_is_not_removed(self):
+        mine = self.repo / "target/stryker"
+        mine.mkdir(parents=True)
+        (mine / "stryker.config.json").write_text("{}")
+        code, out, _ = self.run_atom("src/a.ts", keep=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn("is not left over from this atom", out)
+        self.assertEqual((mine / "stryker.config.json").read_text(), "{}")
+
+    def test_names_stryker_cannot_take(self):
+        for name in ("src/{a,b}.ts", "src/a\\b.ts"):
+            code, out, _ = self.run_atom(name)
+            self.assertEqual(code, 2, out)
+            self.assertIn("cannot be given to it literally", out)
 
     def test_project_without_tests(self):
         code, out, report = self.stub("console.log('Found 2 of 9 file(s) to be mutated.')")

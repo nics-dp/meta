@@ -72,6 +72,17 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# Stryker reads every name as a glob pattern. [ * ? ( can be escaped (stryker.config.mjs);
+# { } and \ cannot be matched literally by any spelling.
+for f in "${files[@]}"; do
+  case "$f" in
+    *[{}\\]*)
+      echo "node:mutate: $f has a { } or \\ that Stryker would read as a pattern; it cannot be given to it literally" >&2
+      exit 2
+      ;;
+  esac
+done
+
 args=()
 if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
   if ! [[ "$QUALITY_MUTATE_MAX_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
@@ -89,12 +100,21 @@ command -v node > /dev/null || node=(mise exec node@24.24.0 -- node)
 tool=target/stryker
 report=$(mktemp)
 log=$(mktemp)
-trap 'rm -f "$report" "$log"; [ -z "$QUALITY_LOCK_DIR" ] || rm -rf target/stryker; quality_unlock' EXIT
+owned=0
+trap 'rm -f "$report" "$log"; [ "$owned" -eq 0 ] || rm -rf "$tool"; quality_unlock' EXIT
 quality_lock
-rm -rf target/stryker
+# The folder is this atom's: one the atom did not leave behind, which is marked, is not removed.
+if [ -L "$tool" ] || { [ -e "$tool" ] && [ ! -f "$tool/.node-mutate" ]; }; then
+  echo "node:mutate: $tool exists and is not left over from this atom; move it away" >&2
+  exit 2
+fi
+rm -rf "$tool"
 mkdir -p "$tool"
+owned=1
 cp "$lib"/stryker/* "$tool/"
-# A run that is killed leaves the folder behind; keep it out of a commit.
+# A run that is killed leaves the folder behind, and the marker says whose it is; the ignore
+# keeps it out of a commit.
+touch "$tool/.node-mutate"
 echo '*' > "$tool/.gitignore"
 # Without a lockfile here, the release age Renovate waits for is bun's to keep.
 bun install --cwd "$tool" --omit=peer --minimum-release-age=604800 --silent

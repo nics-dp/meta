@@ -46,17 +46,23 @@ function change({ location, replacement }) {
   return [original, replacement]
 }
 
-// A waiver names a mutation by its text, which leaves out what plain() drops:
-// different mutations on one line with the same text get a mark made from their
-// code, which stays when the line gains another mutation.
+// A waiver names a mutation by its text. Where that text leaves out something
+// of the code (it is cut, or its whitespace squeezed), or another mutation on
+// the line prints alike, the name carries a mark made from the code, so a
+// waiver follows its own mutation when the code or the line changes.
+const squeeze = (text) => text.replace(/\s+/g, ' ').trim()
+const lossy = (text, exact) => squeeze(text).length > LIMIT || (exact && squeeze(text) !== text)
 const sites = mutants.map((mutant) => {
   const [before, after] = change(mutant)
+  const { start, end } = mutant.location
   const text = `${plain(before)} -> ${plain(after)}`
   const mark = createHash('sha256').update(JSON.stringify([before, after])).digest('hex').slice(0, 6)
-  return { ...mutant, line: mutant.location.start.line, text, mark }
+  return { ...mutant, line: start.line, text, mark, lossy: lossy(before, start.line === end.line) || lossy(after, true) }
 })
-const describe = ({ line, text, mark }) =>
-  sites.some((other) => other.line === line && other.text === text && other.mark !== mark) ? `${text} #${mark}` : text
+const describe = ({ line, text, mark, lossy }) =>
+  lossy || sites.some((other) => other.line === line && other.text === text && other.mark !== mark)
+    ? `${text} #${mark}`
+    : text
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 /** Why a mutant has no verdict, from the reason Stryker gives. */
