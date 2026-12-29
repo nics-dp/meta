@@ -354,6 +354,11 @@ class FailedRunTest(ProjectTest):
             code, out, _ = self.run_atom(name)
             self.assertEqual(code, 2, out)
             self.assertIn("cannot be given to it literally", out)
+        for name in ("src/a.ts:1-1", "src/a.ts:1:2-3:4"):
+            code, out, _ = self.stub("console.log('Found 1 of 9 file(s) to be mutated.');"
+                                     "require('fs').writeFileSync('target/stryker/mutation.json', '{\"files\":{}}')", files=name)
+            self.assertEqual(code, 2, out)
+            self.assertIn("a range of lines", out)
 
     def test_project_without_tests(self):
         code, out, report = self.stub("console.log('Found 2 of 9 file(s) to be mutated.')")

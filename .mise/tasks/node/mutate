@@ -86,8 +86,14 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 # Stryker reads every name as a glob pattern. [ * ? ( can be escaped (stryker.config.mjs);
-# { } and \ cannot be matched literally by any spelling.
+# { } and \ cannot be matched literally by any spelling. A range of lines at the end would
+# mutate another file than the one named, or only a part of it.
+range=':[0-9]+(:[0-9]+)?-[0-9]+(:[0-9]+)?$'
 for f in "${files[@]}"; do
+  if [[ "$f" =~ $range ]]; then
+    echo "node:mutate: $f ends in what Stryker reads as a range of lines; name the whole file" >&2
+    exit 2
+  fi
   case "$f" in
     *[{}\\]*)
       echo "node:mutate: $f has a { } or \\ that Stryker would read as a pattern; it cannot be given to it literally" >&2
