@@ -111,18 +111,18 @@ jobs:
                       c["over"] += 1
 
 
-          def parse_mutation(text, c):
+          def parse_mutation(text, check, c):
               for line in text.splitlines():
                   if m := re.match(r"== (.+) \(exit (\d+)\)$", line):
                       if m[2] == "2":
-                          problems.append(f"`{m[1]}`：基準測試失敗，mutant 沒有執行")
+                          problems.append(f"{check}：`{m[1]}` 基準測試失敗，mutant 沒有執行")
                       elif m[2] not in ("0", "3"):
-                          problems.append(f"`{m[1]}`：mutator 以 exit {m[2]} 結束")
+                          problems.append(f"{check}：`{m[1]}` 的 mutator 以 exit {m[2]} 結束")
                   elif m := re.match(r"SURVIVED\s+(.+?):(\d+)\s+(.+)$", line):
                       survivors.setdefault(m[1], []).append(f"`:{m[2]}` `{m[3]}`")
                       c["survived"] += 1
                   elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
-                      problems.append(f"`{line}`")
+                      problems.append(f"{check}：`{line}`")
                   elif m := re.match(r"== (.+) SKIPPED: (.+)$", line):
                       skipped.append(f"`{m[1]}`：{m[2]}")
                       c["skipped"] += 1
@@ -165,7 +165,7 @@ jobs:
                   parse_crap(text, check, c)
               elif text:
                   c["mutated"] = True
-                  parse_mutation(text, c)
+                  parse_mutation(text, check, c)
               found = len(crap) + sum(map(len, survivors.values())) + len(problems) - before
               # A finished report starts with its title. A shard may hold no file, so a job
               # that succeeded with an empty report is clean.
@@ -174,6 +174,9 @@ jobs:
                   state = "只有部分結果" if text else "沒有結果"
                   problems.append(f"[{name}]({job['html_url']})：{job['conclusion']}，{state}")
 
+          # Every shard of a Go scan reads every waiver, so each reports a stale one. The
+          # check's name in the text keeps two projects with the same path apart.
+          problems = list(dict.fromkeys(problems))
           findings = len(crap) + sum(map(len, survivors.values())) + len(problems)
 
 

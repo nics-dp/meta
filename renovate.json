@@ -66,6 +66,13 @@
       ]
     },
     {
+      "description": "go:mutate pins a commit of gremlins' main branch for --shard, which no v0.10 release has",
+      "matchPackageNames": [
+        "github.com/go-gremlins/gremlins"
+      ],
+      "allowedVersions": ">=0.11.0"
+    },
+    {
       "description": "Go analysis tools used by the go:audit / go:dead-code / go:bench-compare atoms and the SARIF workflow open as one PR: deadcode and benchstat ride x/tools and x/perf, whose minor releases can change analysis results or fail on new language features, so the group merges only on a green CI.",
       "groupName": "go analysis tools",
       "matchPackageNames": [
@@ -256,6 +263,18 @@
         "#MISE tools=\\{\\\"go:golang\\.org/x/perf/cmd/benchstat\\\"=\\\"(?<currentValue>v\\d+\\.\\d+\\.\\d+(?:-\\d{14}-[0-9a-f]{12})?)\\\"\\}"
       ],
       "depNameTemplate": "golang.org/x/perf",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the gremlins pin in the go:mutate task",
+      "managerFilePatterns": [
+        "/^\\.mise/tasks/go/mutate$/"
+      ],
+      "matchStrings": [
+        "\"go:github\\.com/go-gremlins/gremlins/cmd/gremlins\"=\"(?<currentValue>v[^\"]+)\""
+      ],
+      "depNameTemplate": "github.com/go-gremlins/gremlins",
       "datasourceTemplate": "go"
     },
     {
