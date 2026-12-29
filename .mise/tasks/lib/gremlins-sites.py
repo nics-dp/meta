@@ -19,15 +19,16 @@ waiver names it, and the log ends with a Total line.
     UNCOVERED  no test reaches it
     ERRORED    gremlins has no verdict: the tests failed before they reached
                the mutant, never got to run in the time their build is given,
-               or go over the memory limit whatever the mutant
+               or go over the memory limit whatever the mutant. Also a mutant
+               a //nomutant directive left out: that names no mutation, needs
+               no reason and never goes stale, so it is no waiver
     ELSEWHERE  the mutant is another shard's. Only for a file that holds a
                waiver, from <all.json>, a dry run of the whole module: without
                it a waiver would read as stale in every shard but one. One no
                test reaches is UNCOVERED here too, as its waiver is stale
                whichever shard has it, but only its own shard's Total counts it
 
-A mutant that was not run by design (a //nomutant directive, a mutant that
-does not compile) is left out. <logs>/unjudged gets one line per ERRORED
+A mutant that was not run by design (one that does not compile) is left out. <logs>/unjudged gets one line per ERRORED
 mutant with gremlins' reason. Exits 2 when the unmutated tests failed, after
 printing which.
 """
@@ -69,6 +70,10 @@ def mutations(report):
             yield mutant["id"].split(":", 1)[0], mutant
 
 
+def left_out(mutant):
+    return mutant["status"] in UNTESTED and mutant.get("reason") != "suppressed"
+
+
 def describe(mutant, lines):
     text = lines[mutant["line"] - 1]
     original = text[mutant["column"] - 1 : mutant["end_column"] - 1].decode("utf-8", "replace")
@@ -95,8 +100,8 @@ def main(argv):
     mine = set()
     for file, mutant in mutations(report):
         mine.add(mutant["id"])
-        if mutant["status"] not in UNTESTED:
-            status = STATUS[mutant["status"]]
+        if not left_out(mutant):
+            status = STATUS.get(mutant["status"], "ERRORED")
             if mutant.get("reason") == "memory_limit" and mutant["package"] in fits:
                 status = "KILLED"
             sites[file].append((mutant["line"], mutant["column"], status, mutant))
@@ -109,7 +114,7 @@ def main(argv):
 
     if len(argv) == 6:
         for file, mutant in mutations(json.loads(Path(argv[5]).read_text())):
-            if mutant["id"] not in mine and mutant["status"] not in UNTESTED and b"mutate:equivalent" in source(file):
+            if mutant["id"] not in mine and not left_out(mutant) and b"mutate:equivalent" in source(file):
                 status = "UNCOVERED" if mutant["status"] == "NOT COVERED" else "ELSEWHERE"
                 sites[file].append((mutant["line"], mutant["column"], status, mutant))
 
@@ -124,6 +129,8 @@ def main(argv):
             out.append(f"{status:<9} {site}")
             if status == "ERRORED":
                 why = " ".join(filter(None, (mutant["status"], mutant.get("reason"), mutant.get("reason_detail"))))
+                if mutant.get("reason") == "suppressed":
+                    why = "left out by a //nomutant directive; use mutate:equivalent instead"
                 unjudged.append(f"{site}: {' '.join(why.split())}")
         killed, survived, uncovered = count["KILLED"], count["SURVIVED"], count["UNCOVERED"]
         judged = killed + survived

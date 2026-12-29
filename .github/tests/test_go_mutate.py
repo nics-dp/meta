@@ -207,6 +207,13 @@ class GoMutateTest(unittest.TestCase):
         self.assertRegex(text, r"\nTotal +1 +2 +0 +3 +33\.3%\n")
         self.assertIn("go:mutate: surviving mutants", out)
 
+    def test_a_nomutant_directive_does_not_pass(self):
+        self.write("internal/calc/calc.go", CALC)
+        left_out = mutant(**PLUS, status="SKIPPED", reason="suppressed", reason_detail="because")
+        self.run_atom(expect=1, answers={"repo": {"report": report(mutant(**BOUNDARY, status="LIVED"), left_out)}})
+        self.assertIn("UNREADABLE internal/calc/calc.go:10 + -> -: left out by a //nomutant directive; "
+                      "use mutate:equivalent instead", self.out.read_text())
+
     def test_only_waived_survivors_pass_and_a_dead_waiver_fails(self):
         self.write("internal/calc/calc.go", CALC)
         self.run_atom(answers={"repo": {"report": report(mutant(**BOUNDARY, status="LIVED"))}})
