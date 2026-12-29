@@ -250,8 +250,9 @@ before changing any of these; the mechanism is in the code, the history in
   reads `.vue` files (their `<script>` blocks). Stryker is installed per run in
   the consumer's `target/stryker`, never as its dependency, so the vitest
   runner's `vitest` import resolves to the consumer's own copy: do not add a
-  vitest there. Three things in `lib/stryker` keep a run from failing or lying:
-  `vue-macros.mjs` leaves Vue's compiler macros alone, `original-source.mjs`
+  vitest there. Four things in `lib/stryker` keep a run from failing or lying:
+  `vue-macros.mjs` leaves Vue's compiler macros alone, `waiver-comments.mjs`
+  keeps a waiver out of the mutant's name it quotes, `original-source.mjs`
   gives a test that reads a source file as text the uninstrumented one, and
   `site-log.mjs` counts a mutant whose test run errored as neither killed nor
   survived but lists it as UNREADABLE, which fails the atom. The atom does not
