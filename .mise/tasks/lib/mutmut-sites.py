@@ -58,6 +58,8 @@ UNCOVERED = {5, NO_TESTS}
 SURVIVED = 0
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
+# As mutate-waive.py finds one in a comment.
+WAIVER = re.compile(r"#[ \t]*mutate:equivalent")
 LONGEST = 80
 TOKEN = re.compile(r"\"\"|''|\d[\w.]*|\w+|\*\*=|//=|<<=|>>=|->|\*\*|//|<<|>>|[-+*/%&|^@<>=!:]=|\s+|.", re.S)
 
@@ -127,8 +129,25 @@ def statement_starts(source):
     return starts
 
 
+def comments(source):
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return [token for token in tokens if token.type == tokenize.COMMENT]
+
+
+def without_waivers(source):
+    """source without its waivers. mutmut drops the comments in the code it
+    changes, so a waiver there would be part of the very name it quotes."""
+    lines = source.split("\n")
+    for comment in comments(source):
+        if waiver := WAIVER.search(comment.string):
+            row, column = comment.start
+            lines[row - 1] = lines[row - 1][: column + waiver.start()].rstrip()
+    return "\n".join(lines)
+
+
 def sites(source, mutated, spans, meta):
     """(line, description, exit code, name) of each mutant of one file."""
+    source, mutated = without_waivers(source), without_waivers(mutated)
     # Not splitlines: it also breaks at a U+2028 inside a string literal.
     lines = mutated.split("\n")
 
@@ -176,9 +195,7 @@ def pragmas(source):
     """The lines of the comments that keep mutmut from making mutants, by the
     test its pragma_handling.py has for them; what follows (block, start, class)
     only says for how much."""
-    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-    comments = [token for token in tokens if token.type == tokenize.COMMENT]
-    return [c.start[0] for c in comments if "# pragma:" in c.string and "no mutate" in c.string]
+    return [c.start[0] for c in comments(source) if "# pragma:" in c.string and "no mutate" in c.string]
 
 
 def read_sites(project, mutants, file, status=None):
