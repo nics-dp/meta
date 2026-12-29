@@ -2,8 +2,9 @@
 """Write one site log per source file from a gremlins JSON report, in the form
 quality_mutate_judge and mutate-waive.py read.
 
-    gremlins-sites.py <report.json> <module dir> <logs> <label> [<all.json>]
+    gremlins-sites.py <report.json> <log> <module dir> <logs> <label> [<all.json>]
 
+<log> is what that run of gremlins printed.
 A mutant's file is named from the module root by its ID; <label> goes in front
 of that name, both in the log lines and under <logs>, where the log of
 <label>a/b.go is <logs>/<label>a/b.go.log. Each line is
@@ -14,14 +15,15 @@ with the mutant spelled as its operators, which is how a `mutate:equivalent`
 waiver names it, and the log ends with a Total line.
 
     KILLED     the tests failed, ran past their timeout, or went over the
-               memory limit that other mutants of the package stayed under
+               memory limit that they stay under without the mutant
     SURVIVED   the tests that reach it passed
     UNCOVERED  no test reaches it
     ERRORED    gremlins has no verdict: the tests failed before they reached
                the mutant, never got to run in the time their build is given,
-               or go over the memory limit whatever the mutant. Also a mutant
-               a //nomutant directive left out: that names no mutation, needs
-               no reason and never goes stale, so it is no waiver
+               or went over the memory limit and may do so without the mutant.
+               Also a mutant a //nomutant directive left out: that names no
+               mutation, needs no reason and never goes stale, so it is no
+               waiver
     ELSEWHERE  the mutant is another shard's. Only for a file that holds a
                waiver, from <all.json>, a dry run of the whole module: without
                it a waiver would read as stale in every shard but one. One no
@@ -33,6 +35,7 @@ mutant with gremlins' reason. Exits 2 when the unmutated tests failed, after
 printing which.
 """
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -74,6 +77,17 @@ def left_out(mutant):
     return mutant["status"] in UNTESTED and mutant.get("reason") != "suppressed"
 
 
+def in_schema_build(report, log):
+    """The IDs of the mutants --schemata put in its build, which only the log says."""
+    listed = set(re.findall(r"^schemata: id \d+ = (.+)$", log, re.M))
+    return {
+        mutant["id"]
+        for file in report["files"]
+        for mutant in file["mutations"]
+        if f"{file['file_name']}:{mutant['line']}:{mutant['column']} {mutant['type']}" in listed
+    }
+
+
 def describe(mutant, lines):
     text = lines[mutant["line"] - 1]
     original = text[mutant["column"] - 1 : mutant["end_column"] - 1].decode("utf-8", "replace")
@@ -84,25 +98,27 @@ def describe(mutant, lines):
 
 
 def main(argv):
-    if len(argv) not in (5, 6):
-        print("usage: gremlins-sites.py <report.json> <module dir> <logs> <label> [<all.json>]", file=sys.stderr)
+    if len(argv) not in (6, 7):
+        print("usage: gremlins-sites.py <report.json> <log> <module dir> <logs> <label> [<all.json>]", file=sys.stderr)
         return 1
-    module, logs, label = Path(argv[2]), Path(argv[3]), argv[4]
+    module, logs, label = Path(argv[3]), Path(argv[4]), argv[5]
     report = json.loads(Path(argv[1]).read_text())
     if report["baseline"]["status"] == "failed":
         print(f"gremlins: the unmutated tests failed: {report['baseline'].get('reason', '')}")
         return 2
 
-    # Tests that a verdict shows to fit the memory limit go over it only because
-    # of the mutant, such as a loop that appends forever.
-    fits = {m["package"] for _, m in mutations(report) if m["status"] in ("KILLED", "RUN TIMED OUT", "LIVED")}
+    # gremlins first runs the tests chosen for the mutants of its build with none of
+    # them switched on, under the same memory limit, and tests a mutant outside the
+    # build when that run does not pass. So in the build they go over the limit only
+    # because of the mutant, such as a loop that appends forever.
+    fits = in_schema_build(report, Path(argv[2]).read_text(errors="replace"))
     sites = defaultdict(list)  # file -> [(line, column, status, mutant)]
     mine = set()
     for file, mutant in mutations(report):
         mine.add(mutant["id"])
         if not left_out(mutant):
             status = STATUS.get(mutant["status"], "ERRORED")
-            if mutant.get("reason") == "memory_limit" and mutant["package"] in fits:
+            if mutant.get("reason") == "memory_limit" and mutant["id"] in fits:
                 status = "KILLED"
             sites[file].append((mutant["line"], mutant["column"], status, mutant))
     sources = {}
@@ -112,8 +128,8 @@ def main(argv):
             sources[file] = (module / file).read_bytes()
         return sources[file]
 
-    if len(argv) == 6:
-        for file, mutant in mutations(json.loads(Path(argv[5]).read_text())):
+    if len(argv) == 7:
+        for file, mutant in mutations(json.loads(Path(argv[6]).read_text())):
             if mutant["id"] not in mine and not left_out(mutant) and b"mutate:equivalent" in source(file):
                 status = "UNCOVERED" if mutant["status"] == "NOT COVERED" else "ELSEWHERE"
                 sites[file].append((mutant["line"], mutant["column"], status, mutant))

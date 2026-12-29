@@ -210,9 +210,9 @@ before changing any of these; the mechanism is in the code, the history in
   `lib/gremlins-sites.py` names a mutant by its operators (`> -> >=`), which is
   what a waiver quotes; gremlins has no constant, boolean or `!` mutants, so a
   waiver that names one is stale. A mutant that runs out of time or over
-  `QUALITY_MUTATE_MEMORY_MAX` is killed, the latter only when other mutants of
-  its package stayed under; one without a verdict (tests that failed before
-  they reached it) fails the atom as an UNREADABLE line.
+  `QUALITY_MUTATE_MEMORY_MAX` is killed, the latter only when gremlins' own run
+  of the same tests without a mutant stayed under; one without a verdict (tests
+  that failed before they reached it) fails the atom as an UNREADABLE line.
   The coverage run is the baseline and covers the whole project directory, not
   `GO_TEST_PATHS` and `GO_COVERPKG`: a package left out would have its mutants
   reported as reached by no test.

@@ -167,7 +167,7 @@ mutate_module() {
 
   echo "==> $name: $# file(s)"
   mutate_gremlins "$root" "$mod" "${run[@]}" ${limits[@]+"${limits[@]}"} \
-    --coverage-profile-out "$out/coverage" -o "$out/report.json" "./$path" || status=$?
+    --coverage-profile-out "$out/coverage" -o "$out/report.json" "./$path" | tee "$out/log" || status=$?
   # The report of a waiver whose mutant another shard has comes from a list of
   # every mutant; the coverage is this shard's, so no test runs again.
   if [ "$status" -eq 0 ] && [ -n "$QUALITY_SHARD" ] && grep -qF 'mutate:equivalent' -- "$@"; then
@@ -178,7 +178,7 @@ mutate_module() {
   # 19: no mutant that ran got a verdict; the report says why for each.
   if [ -s "$out/report.json" ] && { [ "$status" -le 1 ] || [ "$status" -eq 19 ]; }; then
     uvx --quiet --python "$QUALITY_PYTHON" python "$lib/gremlins-sites.py" \
-      "$out/report.json" "$root" "$logs" "$label" ${all[@]+"${all[@]}"} > "$out/sites.txt" || judged=$?
+      "$out/report.json" "$out/log" "$root" "$logs" "$label" ${all[@]+"${all[@]}"} > "$out/sites.txt" || judged=$?
     cat "$out/sites.txt"
     [ "$judged" -eq 0 ] && [ "$status" -ne 1 ] && return 0
     if [ "$judged" -eq 2 ]; then

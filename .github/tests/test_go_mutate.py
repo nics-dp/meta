@@ -53,6 +53,7 @@ answer = json.loads(os.environ["STUB_ANSWERS"]).get(os.path.basename(os.getcwd()
 report = answer.get("all" if "--dry-run" in args else "report")
 if report is not None:
     Path(args[args.index("-o") + 1]).write_text(json.dumps(report))
+print(answer.get("log", ""))
 sys.exit(answer.get("exit", 0))
 """
 CALC = """package calc
@@ -281,12 +282,15 @@ class GoMutateTest(unittest.TestCase):
         self.assertNotIn("STALE", text)
         self.assertRegex(text, r"\nTotal +1 +0 +0 +1 +100\.0%\n")
 
-    def test_memory_limit_is_a_kill_only_where_other_mutants_fit(self):
+    def test_memory_limit_is_a_kill_only_where_the_tests_fit_without_the_mutant(self):
         self.write("internal/calc/calc.go", CALC.split("//mutate")[0] + "\n\t\treturn a\n\t}\n\treturn b\n}\n\nfunc Add(a, b int) int { return a + b }\n")
         over = mutant(**PLUS, status="ERRORED", reason="memory_limit", reason_detail="it used 3140 MiB of 3072 MiB")
-        self.run_atom(answers={"repo": {"report": report(over, mutant(**NEGATION, status="KILLED"))}})
+        answer = {"report": report(over, mutant(**NEGATION, status="KILLED"))}
+        built = "schemata: id 1 = x:4:7 CONDITIONALS_NEGATION\n"
+        self.run_atom(answers={"repo": answer | {"log": built + "schemata: id 2 = x:10:35 ARITHMETIC_BASE\n"}})
         self.assertRegex(self.out.read_text(), r"\nTotal +2 +0 +0 +2 +100\.0%\n")
-        self.run_atom(expect=1, answers={"repo": {"report": report(over)}})
+        self.run_atom(expect=1, answers={"repo": answer | {
+            "log": built + "schemata: ARITHMETIC_BASE at x:10:35 goes through the per-mutant path: no null run\n"}})
         self.assertIn("UNREADABLE internal/calc/calc.go:10 + -> -: ERRORED memory_limit", self.out.read_text())
 
 
