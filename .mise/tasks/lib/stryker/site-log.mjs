@@ -76,7 +76,7 @@ const sites = mutants.map((mutant) => {
   const { start, end } = mutant.location
   const spans = start.line !== end.line
   const text = `${plain(before)} -> ${plain(after)}`
-  const mark = createHash('sha256').update(JSON.stringify([spans ? rangeText(mutant.location) : before, after])).digest('hex').slice(0, 6)
+  const mark = createHash('sha256').update(JSON.stringify([rangeText(mutant.location), mutant.replacement])).digest('hex').slice(0, 6)
   return { ...mutant, line: start.line, text, mark, lossy: spans || cut(before) || cut(after) || /["`]/.test(before) }
 })
 const describe = ({ line, text, mark, lossy }) =>

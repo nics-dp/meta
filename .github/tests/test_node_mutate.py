@@ -188,6 +188,12 @@ class SiteLogTest(unittest.TestCase):
                          mutant(1, 78, 151, "''", "Survived"))
         self.assertEqual(len({line.split(":1 ")[1] for line in lines[:-1]}), 2)
 
+    def test_one_operator_in_two_expressions_of_a_line(self):
+        lines = self.log("a > 1 && b > 2", mutant(1, 1, 6, "a >= 1", "Killed"), mutant(1, 10, 15, "b >= 2", "Survived"))
+        first, second = [line.split(":1 ")[1] for line in lines[:-1]]
+        self.assertRegex(first, r"^> -> >= #[0-9a-f]{6}$")
+        self.assertNotEqual(first, second)
+
     def test_a_mark_where_the_text_leaves_something_out(self):
         def name(source, start, end):
             return self.log(source, mutant(1, start, end, "''", "Survived"))[0].split(":1 ")[1]
