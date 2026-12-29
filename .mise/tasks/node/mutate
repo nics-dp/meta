@@ -150,7 +150,9 @@ for f in "${files[@]}"; do
   echo "==> $f"
   status=$code
   if [ "$code" -eq 0 ]; then
-    "${node[@]}" "$tool/site-log.mjs" "$tool/mutation.json" "$f" > "$log"
+    # A source it cannot parse has no waiver here, and quality_mutate_judge fails it.
+    waivers=$(quality_waiver_spans "$f") || waivers=""
+    "${node[@]}" "$tool/site-log.mjs" "$tool/mutation.json" "$f" "$waivers" > "$log"
     ! grep -q '^SURVIVED' "$log" || status=3
     ! grep -q '^UNREADABLE' "$log" || failed=1
   else

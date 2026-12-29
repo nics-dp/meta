@@ -414,14 +414,21 @@ quality_crap_score() {
 # answered here without starting that environment. Returns the script's
 # status: 0 or 1 with a verdict, 2 when the file could not be parsed.
 quality_mutate_waive() {
-  local lib
   if ! grep -q -- 'mutate:equivalent' "$1"; then
     if grep '^SURVIVED' "$2"; then return 1; fi
     return 0
   fi
-  lib=$(dirname "${BASH_SOURCE[0]}")
+  quality_waive_script "$1" "$2"
+}
+quality_waive_script() {
   uvx --quiet --python "$QUALITY_PYTHON" --with "$QUALITY_TREE_SITTER" \
-    python "$lib/mutate-waive.py" "$1" "$2"
+    python "$(dirname "${BASH_SOURCE[0]}")/mutate-waive.py" "$@"
+}
+
+# quality_waiver_spans <source>: where the waivers of a source file are, as
+# lib/mutate-waive.py --waivers prints them.
+quality_waiver_spans() {
+  ! grep -q -- 'mutate:equivalent' "$1" || quality_waive_script --waivers "$1"
 }
 
 # quality_has_line <text> <prefix>: whether a line of <text> starts with

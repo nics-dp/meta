@@ -486,6 +486,23 @@ class AtomWaiverTest(unittest.TestCase):
                 self.assertEqual(code, 0, out)
                 self.assertIn(f"WAIVED    {name}:{line} + -> -  # reason", report)
 
+    def test_the_place_of_a_waiver(self):
+        cases = {
+            "a.ts": "f('//mutate:equivalent') // 註\nconst 甲 = '😀' + n //nolint //mutate:equivalent \"+ -> -\" 原因\r\n",
+            "a.vue": '<template>//mutate:equivalent</template>\n<script lang="ts">\nf(1) //mutate:equivalent "1 -> 0" why</script>\n',
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                (self.repo / name).write_text(source, newline="")
+                run = subprocess.run(
+                    [BASH, "-c", 'source "$1"; quality_waiver_spans "$2"', "sh", str(LIB), name],
+                    cwd=self.repo, capture_output=True, text=True, check=True,
+                )
+                (line, start, end), = [map(int, span.split()) for span in run.stdout.splitlines()]
+                units = source.split("\n")[line - 1].encode("utf-16-le")
+                waiver = units[2 * start : 2 * end].decode("utf-16-le")
+                self.assertRegex(waiver, r'^//mutate:equivalent ".*" (原因|why)$')
+
     def test_unparseable_source_fails_the_atom_with_no_waiver(self):
         code, out, report = self.run_file(
             'x = n + 1 # mutate:equivalent "+ -> -" reason\n',

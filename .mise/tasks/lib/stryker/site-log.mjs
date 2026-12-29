@@ -1,5 +1,5 @@
 // Print Stryker's result for one file as the site log lib/mutate-waive.py and
-// quality-report.yml read: node site-log.mjs <mutation.json> <file>
+// quality-report.yml read: node site-log.mjs <mutation.json> <file> [<waivers>]
 //
 //   <STATUS> <file>:<line> <original> -> <mutant>
 //   Total <killed> <survived> <uncovered>
@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 
-const [report, file] = process.argv.slice(2)
+const [report, file, waivers = ''] = process.argv.slice(2)
 const STATUS = { Killed: 'KILLED', Timeout: 'KILLED', Survived: 'SURVIVED', NoCoverage: 'UNCOVERED' }
 const LIMIT = 60
 
@@ -21,6 +21,14 @@ const LIMIT = 60
 const { files } = JSON.parse(readFileSync(report, 'utf8'))
 const { source, mutants } = files[relative('', file)] ?? { source: '', mutants: [] }
 const lines = source.split(/\r\n|\n|\r/)
+// The name a waiver quotes must not depend on the waiver, so it is cut from the
+// code. Only the grammar can tell one from the same text in a string: <waivers>
+// has the place of each, as `mutate-waive.py --waivers` prints it.
+for (const waiver of waivers.split('\n').filter(Boolean)) {
+  const [line, start, end] = waiver.split(' ').map(Number)
+  const text = lines[line - 1] ?? ''
+  lines[line - 1] = (text.slice(0, start) + text.slice(end)).trimEnd()
+}
 
 function rangeText({ start, end }) {
   if (start.line === end.line) return lines[start.line - 1].slice(start.column - 1, end.column - 1)
@@ -31,13 +39,8 @@ function rangeText({ start, end }) {
   ].join('\n')
 }
 
-/** The code without its `mutate:equivalent` waivers: the name one quotes must not depend on the waiver. */
-const withoutWaivers = (text) => text.replace(/[ \t]*\/\/[ \t]*mutate:equivalent.*$/gm, '')
-
-const code = (location) => withoutWaivers(rangeText(location))
-
 function originalText(location) {
-  const rows = code(location).split('\n')
+  const rows = rangeText(location).split('\n')
   return rows.length === 1 ? rows[0] : `${rows[0].trim()} … ${rows.at(-1).trim()}`
 }
 
@@ -72,7 +75,7 @@ const sites = mutants.map((mutant) => {
   const { start, end } = mutant.location
   const spans = start.line !== end.line
   const text = `${plain(before)} -> ${plain(after)}`
-  const mark = createHash('sha256').update(JSON.stringify([spans ? code(mutant.location) : before, after])).digest('hex').slice(0, 6)
+  const mark = createHash('sha256').update(JSON.stringify([spans ? rangeText(mutant.location) : before, after])).digest('hex').slice(0, 6)
   return { ...mutant, line: start.line, text, mark, lossy: spans || cut(before) || cut(after) || /["`]/.test(before) }
 })
 const describe = ({ line, text, mark, lossy }) =>

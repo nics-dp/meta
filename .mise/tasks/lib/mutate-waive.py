@@ -3,6 +3,10 @@
 the site log a mutation atom wrote for that file.
 
     mutate-waive.py <source> <log>
+    mutate-waive.py --waivers <source>
+
+The second form only prints where the waivers are, one `<line> <start> <end>`
+each (columns from 0, in UTF-16 units as JavaScript counts them).
 
 A waiver is a line comment on the mutated line that names the equivalent
 mutants there and says why no test can tell them from the original:
@@ -112,11 +116,10 @@ def vue_scripts(tree, source: bytes) -> list[tuple[str, bytes]]:
     return found
 
 
-def line_comments(path: Path) -> list[tuple[int, str]]:
-    """(1-based line, text) of every line comment in path, per its grammar."""
+def comment_nodes(path: Path, source: bytes) -> list[tuple[object, str]]:
+    """(syntax node, text) of every line comment in path, per its grammar."""
     from tree_sitter_language_pack import get_parser
 
-    source = path.read_bytes()
     parts = [(path.suffix, source)]
     if path.suffix == ".vue":
         parts = vue_scripts(get_parser("vue").parse(source), source)
@@ -133,10 +136,35 @@ def line_comments(path: Path) -> list[tuple[int, str]]:
         if "comment" in node.type:
             text = node.text.decode("utf-8", "replace")
             if text.startswith(opener):
-                found.append((node.start_point[0] + 1, text))
+                found.append((node, text))
             continue
         stack.extend(node.children)
-    return sorted(found)
+    return sorted(found, key=lambda item: item[0].start_byte)
+
+
+def line_comments(path: Path) -> list[tuple[int, str]]:
+    """(1-based line, text) of every line comment in path."""
+    return [(node.start_point[0] + 1, text) for node, text in comment_nodes(path, path.read_bytes())]
+
+
+def marker_in(comment: str) -> re.Match[str] | None:
+    opener = "#" if comment.startswith("#") else "//"
+    return re.search(re.escape(opener) + r"[ \t]*" + re.escape(MARKER), comment)
+
+
+def waiver_spans(path: Path) -> list[str]:
+    """`<line> <start> <end>` of every waiver in path: the marker and what follows it."""
+    source = path.read_bytes()
+    spans = []
+    for node, text in comment_nodes(path, source):
+        if (match := marker_in(text)) is None:
+            continue
+        row, column = node.start_point[0], node.start_point[1]
+        before = source[node.start_byte - column : node.start_byte].decode("utf-8", "replace") + text[: match.start()]
+        # What follows a .vue file's script is blank here, so it is not part of the waiver.
+        start, length = (len(part.encode("utf-16-le")) // 2 for part in (before, text[match.start() :].rstrip()))
+        spans.append(f"{row + 1} {start} {start + length}")
+    return spans
 
 
 def parse_markers(comments: list[tuple[int, str]]):
@@ -145,8 +173,7 @@ def parse_markers(comments: list[tuple[int, str]]):
     waivers: dict[int, Waiver] = {}
     malformed: list[tuple[int, str]] = []
     for line, text in comments:
-        opener = "#" if text.startswith("#") else "//"
-        match = re.search(re.escape(opener) + r"[ \t]*" + re.escape(MARKER), text)
+        match = marker_in(text)
         if match is None:
             continue
         rest = text[match.end() :].rstrip("\r\n")
@@ -223,10 +250,14 @@ def verdict(source: str, comments: list[tuple[int, str]], log: str) -> tuple[lis
 
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
-        print("usage: mutate-waive.py <source> <log>", file=sys.stderr)
+        print("usage: mutate-waive.py <source> <log> | --waivers <source>", file=sys.stderr)
         return 2
-    source, log = Path(argv[1]), Path(argv[2])
+    listing = argv[1] == "--waivers"
+    source, log = Path(argv[2 if listing else 1]), Path(argv[2])
     try:
+        if listing:
+            print("\n".join(waiver_spans(source)))
+            return 0
         comments = line_comments(source)
     except Exception as error:  # noqa: BLE001 - any parse failure is exit 2, never a verdict
         print(f"mutate-waive: cannot read the comments of {source}: {error}", file=sys.stderr)
