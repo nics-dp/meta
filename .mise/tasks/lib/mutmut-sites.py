@@ -201,7 +201,11 @@ def pragmas(source):
 def read_sites(project, mutants, file, status=None):
     """(source, its sites, what keeps mutants of it from being judged); the
     sites are None when mutmut made none."""
-    source = (project / file).read_text(encoding="utf-8")
+    try:
+        # utf-8-sig: Python takes a file with a byte order mark, but no text with one.
+        source = (project / file).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return "", None, ["not UTF-8, the only encoding mutmut reads"]
     try:
         nodes = list(ast.walk(ast.parse(source)))
     except SyntaxError as error:
@@ -215,7 +219,7 @@ def read_sites(project, mutants, file, status=None):
     meta = mutants / f"{file}.meta"
     if not meta.is_file():
         return source, None, [*problems, f"mutmut made no mutants, it exited {status}"]
-    mutated = (mutants / file).read_text(encoding="utf-8")
+    mutated = (mutants / file).read_text(encoding="utf-8-sig")
     if mutated == source:
         # It writes its imports into every file it can parse.
         return source, None, [*problems, "mutmut could not parse it"]

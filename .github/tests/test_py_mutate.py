@@ -127,7 +127,7 @@ class PyMutateTest(unittest.TestCase):
     def mutate(self, source, functions=(), expect=1, lcov="", file="pkg/calc.py", env=None, **answer):
         path = self.repo / file
         path.parent.mkdir(exist_ok=True)
-        path.write_text(source)
+        path.write_bytes(source if isinstance(source, bytes) else source.encode())
         if functions:
             answer["mutants"] = {file: mutmut_files(source, "pkg.calc", functions)}
         report = self.tmp / "report.txt"
@@ -203,6 +203,21 @@ class PyMutateTest(unittest.TestCase):
             with self.subTest(shard=shard):
                 report = self.mutate("def broken(:\n", says="Traceback", exit=1, env={"usage_shard": shard})
                 self.assertTrue(any(r.startswith("UNREADABLE pkg/calc.py: not valid Python: ") for r in report), report)
+
+    def test_a_file_that_starts_with_a_byte_order_mark(self):
+        report = self.mutate("\ufeff" + self.ADD, [("add", self.ADD, [("a + b", "a - b", 0)])])
+        self.assertIn("SURVIVED  pkg/calc.py:2 + -> -", report)
+
+    def test_a_file_mutmut_cannot_read_leaves_the_others_judged(self):
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg/old.py").write_bytes(b"# coding: latin-1\nNAME = '\xe9'\n\n\ndef old():\n    return 1\n")
+        for shard in ("", "0/1"):
+            with self.subTest(shard=shard):
+                report = self.mutate(self.ADD, [("add", self.ADD, [("a + b", "a - b", 1)])],
+                                     env={"usage_files": "pkg/calc.py pkg/old.py", "usage_shard": shard})
+                self.assertIn("UNREADABLE pkg/old.py: not UTF-8, the only encoding mutmut reads", report)
+                self.assertIn("== pkg/calc.py (exit 0)", report)
+                self.assertIn('"only_mutate": ["pkg/calc.py"]', (self.tmp / "calls").read_text())
 
     def test_a_pragma_does_not_pass(self):
         source = (
