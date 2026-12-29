@@ -77,11 +77,11 @@ def mutant(line, start, end, replacement, status, end_line=None):
 
 @unittest.skipIf(shutil.which("node") is None, "no node on PATH")
 class SiteLogTest(unittest.TestCase):
-    def log(self, source, *mutants, file="a.ts"):
+    def log(self, source, *mutants, file="a.ts", waivers=""):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "mutation.json"
             report.write_text(json.dumps({"files": {"a.ts": {"source": source, "mutants": mutants}}}))
-            run = subprocess.run(["node", str(SITE_LOG), str(report), file], capture_output=True, text=True, check=True)
+            run = subprocess.run(["node", str(SITE_LOG), str(report), file, waivers], capture_output=True, text=True, check=True)
         return run.stdout.splitlines()
 
     def test_every_status(self):
@@ -128,11 +128,12 @@ class SiteLogTest(unittest.TestCase):
         self.assertEqual([bool(re.search(r" #[0-9a-f]{6}$", line)) for line in lines[:-1]], [False, False, True, True])
 
     def test_a_waiver_is_not_part_of_the_name_it_quotes(self):
-        def name(source, **where):
-            return self.log(source, mutant(1, 8, 2, "{}", "Survived", end_line=3))[0].split(":1 ")[1]
+        def name(source, waivers=""):
+            return self.log(source, mutant(1, 8, 2, "{}", "Survived", end_line=3), waivers=waivers)[0].split(":1 ")[1]
 
         bare = name("if (x) {\n  g()\n}\n")
-        waived = name('if (x) { // mutate:equivalent "{ … } -> {}" the block only logs\n  g()\n}\n')
+        waiver = '// mutate:equivalent "{ … } -> {}" the block only logs'
+        waived = name(f"if (x) {{ {waiver}\n  g()\n}}\n", waivers=f"1 9 {9 + len(waiver)}")
         self.assertEqual(waived, bare)
         self.assertRegex(bare, r"^\{ … \} -> \{\} #[0-9a-f]{6}$")
         self.assertNotEqual(name("if (x) {\n  h()\n}\n"), bare)
@@ -220,7 +221,7 @@ class FailedRunTest(ProjectTest):
 
     def stub(self, stryker):
         bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         (bin_dir / "bun").write_text(BUN)
         (bin_dir / "bun").chmod(0o755)
         # mise exec node@<version> -- node <arguments>
@@ -250,6 +251,27 @@ class FailedRunTest(ProjectTest):
         self.assertIn("did not take exactly the 2 file(s)", out)
         self.assertIn("== src/b.ts (exit 1)", report)
 
+
+    @unittest.skipIf(shutil.which("uvx") is None, "no uvx on PATH")
+    def test_a_waiver_ends_with_the_code_it_judged(self):
+        def run(waiver, call):
+            source = f"if (x) {{{waiver}\n  log('//mutate:equivalent'); {call}()\n}}\n"
+            (self.repo / "src/a.ts").write_text(source)
+            (self.repo / "src/b.ts").write_text("")
+            result = {"files": {"src/a.ts": {"source": source, "mutants": [mutant(1, 8, 2, "{}", "Survived", end_line=3)]}}}
+            return self.stub(
+                f"require('fs').writeFileSync('target/stryker/mutation.json', {json.dumps(json.dumps(result))});"
+                "console.log('Found 2 of 9 file(s) to be mutated.')")
+
+        code, out, _ = run("", "allow")
+        name = re.search(r"SURVIVED  src/a\.ts:1 (.*)", out)[1]
+        waiver = f' // mutate:equivalent "{name}" the block only logs'
+        code, out, report = run(waiver, "allow")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"WAIVED    src/a.ts:1 {name}", report)
+        code, out, report = run(waiver, "deny")
+        self.assertEqual(code, 1, out)
+        self.assertIn("STALE     src/a.ts:1", report)
 
     def test_mutant_without_a_verdict(self):
         report = {"files": {"src/a.ts": {"source": "x", "mutants": [mutant(1, 1, 2, "y", "RuntimeError")]}}}
