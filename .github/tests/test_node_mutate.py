@@ -354,6 +354,7 @@ class RealRunTest(ProjectTest):
             "named.ts": "const defineModel = (n: number) => n\nexport const four = defineModel(2 + 2)\n",
             "c,b.ts": "export const comma = (n: number) => n > 1\n",
             "lone.ts": "export const lone = (n: number) => n > 1\n",
+            "../!not.ts": "export const not = (n: number) => n > 1\n",
             "all.test.ts": "import { expect, test } from 'vitest'\nimport { over } from './[ab]'\n"
                            "import old from './old.cjs'\nimport { four } from './named'\n"
                            "import { comma } from './c,b'\ntest('comma', () => expect(comma(2)).toBe(true))\n"
@@ -367,6 +368,8 @@ class RealRunTest(ProjectTest):
         self.assertEqual(code, 1, out)
         self.assertIn("KILLED    src/named.ts:2 + -> -", out)
         self.assertRegex(report, r"(?s)src/\[ab\]\.ts \(exit 3\).*Total 3 2 0.*src/old\.cjs \(exit 3\).*Total 4 2 0")
+        code, out, report = self.run_atom("!not.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertIn("== !not.ts (exit 0)\nTotal 0 0 5", report, out)
         # A file no test imports: its mutants are uncovered.
         code, out, report = self.run_atom("src/lone.ts", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertEqual(code, 0, out)
