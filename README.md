@@ -99,7 +99,7 @@ Consumer 在自家 `mise.toml` 定義同名 task 即覆寫（mise 偏好近檔�
 | `GO_COVERPKG`    | `<go.mod module>/internal/...`（如 `internal/` 存在）/ empty | `-coverpkg=` 範圍                  |
 | `CGO_ENABLED`    | `1`                                                         | race detector 須 cgo               |
 | `GO_TEST_CGO_ENABLED` | empty                                                  | 有設定時覆寫 `CGO_ENABLED`，只作用於 source `lib/go-env` 的 atom（`go:test`、`go:crap`、`go:mutate` 等）；給建置關 cgo、但測試 package 連結 cgo-only 依賴的 repo |
-| `QUALITY_MUTATE_MEMORY_MAX` | `3G` | `go:mutate` 每個 mutant 的測試執行的記憶體上限（位元組或 `K`／`M`／`G` 後綴），`off` 關閉；傳給 gremlins 的 `--test-memory-limit`，每 0.3 秒量一次整個 process group 的 RSS。超量的 mutant 會停掉並算成 killed；同一個 package 沒有其他 mutant 守在上限內時，代表測試本身就要這麼多記憶體，改列 UNREADABLE（沒有判定），atom 失敗。`3G` 讓 2 核的 private repo 標準 runner 上兩個並行 worker 合計 6 GB |
+| `QUALITY_MUTATE_MEMORY_MAX` | `3G` | `go:mutate` 每個 mutant 的測試執行的記憶體上限（位元組或 `K`／`M`／`G` 後綴），`off` 關閉；傳給 gremlins 的 `--test-memory-limit`，每 0.3 秒量一次整個 process group 的 RSS。超量的 mutant 會停掉。gremlins 事先在同樣的上限內、不啟用任何 mutant 跑過同一批測試（schemata build）的才算 killed；沒有這項基準時，可能是測試本身就要這麼多記憶體，改列 UNREADABLE（沒有判定），atom 失敗。`3G` 讓 2 核的 private repo 標準 runner 上兩個並行 worker 合計 6 GB |
 | `QUALITY_MUTATE_MAX_WORKERS` | empty（每核一個） | `go:mutate`／`py:mutate`／`node:mutate` 同時跑的 mutant 上限（gremlins 的 `--workers`、mutmut 的 `--max-children`、StrykerJS 的 `--concurrency`）；須為正整數，否則 atom 失敗。本機核心多時調低可省 CPU、記憶體與暫存空間；private repo 的 GitHub-hosted runner 只有 2 核，設了也不變 |
 
 `go:report` 額外自動讀 `go.mod` module path 解析 component（支援短 module 名與 hostname-style `github.com/<org>/<repo>` path；在 module 根目錄下的專案目錄執行時，以 module path 加該目錄為前綴，專案外的 package 標為 `(module) <component>`）。
