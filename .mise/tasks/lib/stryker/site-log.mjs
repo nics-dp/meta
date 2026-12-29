@@ -22,9 +22,41 @@ const { files } = JSON.parse(readFileSync(report, 'utf8'))
 const { source, mutants } = files[relative('', file)] ?? { source: '', mutants: [] }
 const lines = source.split(/\r\n|\n|\r/)
 
-function originalText({ start, end }) {
+function rangeText({ start, end }) {
   if (start.line === end.line) return lines[start.line - 1].slice(start.column - 1, end.column - 1)
-  return `${lines[start.line - 1].slice(start.column - 1)} … ${lines[end.line - 1].slice(0, end.column - 1)}`
+  return [
+    lines[start.line - 1].slice(start.column - 1),
+    ...lines.slice(start.line, end.line - 1),
+    lines[end.line - 1].slice(0, end.column - 1),
+  ].join('\n')
+}
+
+/** The code without its comments: a `mutate:equivalent` waiver on the line must not be part of the name it quotes. */
+function withoutComments(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
+    if (char === '"' || char === "'" || char === '`') {
+      let end = i + 1
+      while (end < text.length && text[end] !== char) end += text[end] === '\\' ? 2 : 1
+      out += text.slice(i, end + 1)
+      i = end
+    } else if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1
+      i -= 1
+    } else if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      i = end < 0 ? text.length : end + 1
+    } else out += char
+  }
+  return out.replace(/[ \t]+$/gm, '')
+}
+
+const code = (location) => withoutComments(rangeText(location))
+
+function originalText(location) {
+  const rows = code(location).split('\n')
+  return rows.length === 1 ? rows[0] : `${rows[0].trim()} … ${rows.at(-1).trim()}`
 }
 
 function plain(text) {
@@ -47,17 +79,19 @@ function change({ location, replacement }) {
 }
 
 // A waiver names a mutation by its text. Where that text leaves out something
-// of the code (it is cut, or its whitespace squeezed), or another mutation on
-// the line prints alike, the name carries a mark made from the code, so a
-// waiver follows its own mutation when the code or the line changes.
+// of the code (it spans lines, is cut, has its whitespace squeezed or its
+// quotes changed), or another mutation on the line prints alike, the name
+// carries a mark made from the code without its comments, so a waiver follows
+// its own mutation when the code or the line changes.
 const squeeze = (text) => text.replace(/\s+/g, ' ').trim()
-const lossy = (text, exact) => squeeze(text).length > LIMIT || (exact && squeeze(text) !== text)
+const cut = (text) => squeeze(text).length > LIMIT || squeeze(text) !== text
 const sites = mutants.map((mutant) => {
   const [before, after] = change(mutant)
   const { start, end } = mutant.location
+  const spans = start.line !== end.line
   const text = `${plain(before)} -> ${plain(after)}`
-  const mark = createHash('sha256').update(JSON.stringify([before, after])).digest('hex').slice(0, 6)
-  return { ...mutant, line: start.line, text, mark, lossy: lossy(before, start.line === end.line) || lossy(after, true) }
+  const mark = createHash('sha256').update(JSON.stringify([spans ? code(mutant.location) : before, after])).digest('hex').slice(0, 6)
+  return { ...mutant, line: start.line, text, mark, lossy: spans || cut(before) || cut(after) || /["`]/.test(before) }
 })
 const describe = ({ line, text, mark, lossy }) =>
   lossy || sites.some((other) => other.line === line && other.text === text && other.mark !== mark)

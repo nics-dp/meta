@@ -13,6 +13,7 @@ a test that reads a source file as text gets the original, and a waiver in a
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -116,12 +117,35 @@ class SiteLogTest(unittest.TestCase):
             mutant(2, 9, 2, "{}", "Survived", end_line=4),     # a block over several lines
             mutant(5, 11, 21, "``", "Survived"),               # quotes a waiver could not hold
         )
-        self.assertEqual([line.split(" ", 2)[2] for line in lines[:-1]], [
+        # A multi-line block and a string with quotes in it carry a mark.
+        names = [re.sub(r" #[0-9a-f]{6}$", "", line.split(" ", 2)[2]) for line in lines[:-1]]
+        self.assertEqual(names, [
             "a.ts:1 === -> !==",
             "a.ts:1 a.b === 'x' && c -> true",
             "a.ts:2 { … } -> {}",
             "a.ts:5 'q ${'r'}' -> ''",
         ])
+        self.assertEqual([bool(re.search(r" #[0-9a-f]{6}$", line)) for line in lines[:-1]], [False, False, True, True])
+
+    def test_a_waiver_is_not_part_of_the_name_it_quotes(self):
+        def name(source, **where):
+            return self.log(source, mutant(1, 8, 2, "{}", "Survived", end_line=3))[0].split(":1 ")[1]
+
+        bare = name("if (x) {\n  g()\n}\n")
+        waived = name('if (x) { // mutate:equivalent "{ … } -> {}" the block only logs\n  g()\n}\n')
+        self.assertEqual(waived, bare)
+        self.assertRegex(bare, r"^\{ … \} -> \{\} #[0-9a-f]{6}$")
+        # The block's own code moves the mark, a comment in it does not.
+        self.assertNotEqual(name("if (x) {\n  h()\n}\n"), bare)
+        self.assertEqual(name("if (x) {\n  g() // note\n}\n"), bare)
+
+    def test_quotes_are_part_of_the_mark(self):
+        def name(source, end):
+            return self.log(source, mutant(1, 3, end, "\"\"", "Survived"))[0].split(":1 ")[1]
+
+        self.assertEqual(name("f('ab')", 7), "'ab' -> ''")
+        self.assertNotEqual(name("f('a\"b')", 8), name("f(\"a'b\")", 8))
+        self.assertRegex(name("f(`${v}`)", 9), r"#[0-9a-f]{6}$")
 
     def test_mutations_a_waiver_must_tell_apart(self):
         lines = self.log("f('a b', 'a  b', 'a b')", mutant(1, 3, 8, "''", "Killed"),
