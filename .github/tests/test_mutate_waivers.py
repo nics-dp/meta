@@ -4,11 +4,10 @@ Run with: python3 .github/tests/test_mutate_waivers.py
 
 VerdictTest imports lib/mutate-waive.py and checks its rules on a list of
 comments, with no parser and no network. AtomWaiverTest runs the whole path,
-as the go:, py: and node: mutate atoms do: it sources lib/quality-tools, runs
-quality_mutate_file on one source file and ends with quality_mutate_exit. A
-stub uvx prints a canned site log in place of mutator and hands every other
-call to the real uvx, so the waiver pass parses the source with the real
-tree-sitter grammars; those cases need a uvx that runs from a directory
+as the go:, py: and node: mutate atoms do: it sources lib/quality-tools, hands
+quality_mutate_judge a canned site log for one source file and ends with
+quality_mutate_exit. The waiver pass runs through the real uvx, unless a case
+stubs its result, so it parses the source with the real tree-sitter grammars; those cases need a uvx that runs from a directory
 outside any project (and, the first time, the network to install the grammar
 package) and are skipped without one.
 
@@ -22,9 +21,9 @@ division, a private field, a block comment or another directive is. A waiver
 whose mutation no site on the line has, or whose site is uncovered, is stale
 and fails the atom; one whose site was killed is a notice and does not. A
 marker with no mutation or no reason is malformed: it waives nothing and fails
-the atom, whatever the file's line endings. A run mutator did not judge (a
-failing baseline) reads no waiver, a survivor mutator reports in a form the
-gate cannot read fails the file with no waiver applied, and so does a source
+the atom, whatever the file's line endings. A run that judged no mutant (a
+failing baseline) reads no waiver, a survivor logged in a form the gate cannot
+read fails the file with no waiver applied, and so does a source
 the waiver pass cannot parse, or a waiver pass whose exit status and verdict
 disagree. The job-summary report carries the verdict
 lines, with a line of its own when the pass failed or could not read a
@@ -69,19 +68,6 @@ def find_uvx():
 REAL_UVX = find_uvx()
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 STUB = """#!/usr/bin/env bash
-for arg in "$@"; do
-  if [ "$arg" = mutator ]; then
-    # One canned log per mutated file when the case wrote one, else the
-    # shared one. The file is mutator's last argument.
-    own="$STUB_SITE_LOG.d/$(basename "${@: -1}")"
-    if [ -f "$own" ]; then
-      cat "$own"
-      exit "$(cat "$own.exit")"
-    fi
-    cat "$STUB_SITE_LOG"
-    exit "$STUB_EXIT"
-  fi
-done
 if [ -n "${STUB_WAIVE_EXIT:-}" ]; then
   printf '%s' "${STUB_WAIVE_OUT:-}"
   exit "$STUB_WAIVE_EXIT"
@@ -95,7 +81,11 @@ set -euo pipefail
 source "$LIB"
 IFS=: read -ra sources <<< "$SRC"
 for source in "${sources[@]}"; do
-  quality_mutate_file "$source" "true" "$REPORT" ${MUTATE_ROOT:+"$MUTATE_ROOT" "$MUTATE_PATH"}
+  # One canned log per file when the case wrote one, else the shared one.
+  log="$SITE_LOG.d/$source" code=$SITE_LOG_EXIT
+  if [ -f "$log" ]; then code=$(cat "$log.exit"); else log=$SITE_LOG; fi
+  cat "$log"
+  quality_mutate_judge "$source" "$log" "$code" "$REPORT"
 done
 quality_mutate_exit go:mutate
 """
@@ -297,28 +287,25 @@ class AtomWaiverTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_file(self, source, sites, name="a.go", mutator_exit=None, **extra):
+    def run_file(self, source, sites, name="a.go", log_exit=None, **extra):
         """Run one file through the gate; return (exit status, output, report)."""
         (self.repo / name).write_text(source)
         # The report is appended to; each run reads only what it wrote.
         self.report.unlink(missing_ok=True)
         log = self.tmp / "sites.log"
         log.write_text(sites + TOTAL)
-        if mutator_exit is None:
-            mutator_exit = 3 if "SURVIVED" in sites else 0
+        if log_exit is None:
+            log_exit = 3 if "SURVIVED" in sites else 0
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
         env.update(
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             LIB=str(LIB),
             SRC=name,
             REPORT=str(self.report),
-            STUB_SITE_LOG=str(log),
-            STUB_EXIT=str(mutator_exit),
+            SITE_LOG=str(log),
+            SITE_LOG_EXIT=str(log_exit),
             REAL_UVX=REAL_UVX,
             STUB_ORIG_PATH=os.environ["PATH"],
-            # Preset revisions skip quality_resolve_heads' network lookup.
-            QUALITY_CRAPPER_REV="0" * 40,
-            QUALITY_MUTATOR_REV="0" * 40,
         )
         env.update(extra)
         result = subprocess.run(
@@ -579,8 +566,6 @@ class AtomWaiverTest(unittest.TestCase):
         code, out, report = self.run_file(
             'package a\nvar x = n + 1 //mutate:equivalent "+ -> -" reason\n',
             "SURVIVED  backend/a.go:2 + -> -\n",
-            MUTATE_ROOT=str(self.tmp),
-            MUTATE_PATH="backend/a.go",
         )
         self.assertEqual(code, 0, out)
         self.assertIn("WAIVED    backend/a.go:2 + -> -", report)
@@ -589,7 +574,7 @@ class AtomWaiverTest(unittest.TestCase):
         code, out, report = self.run_file(
             'package a\nvar x = n + 1 //mutate:equivalent "+ -> *" would be stale\n',
             "",
-            mutator_exit=2,
+            log_exit=2,
         )
         self.assertEqual(code, 1, out)
         self.assertIn("baseline tests failed", out)
@@ -611,7 +596,7 @@ class AtomWaiverTest(unittest.TestCase):
                 code, out, report = self.run_file(
                     'package a\nvar x = n + 1 //mutate:equivalent "+ -> -" reason\n',
                     sites,
-                    mutator_exit=3,
+                    log_exit=3,
                 )
                 self.assertEqual(code, 1, out)
                 self.assertIn("could not read", out)
@@ -646,7 +631,7 @@ class AtomWaiverTest(unittest.TestCase):
 
     def run_files(self, files, **extra):
         """Run several files through one atom run. files is a list of
-        (name, source, sites); each gets its own canned mutator log."""
+        (name, source, sites); each gets its own canned site log."""
         logs = self.tmp / "sites.log.d"
         logs.mkdir(exist_ok=True)
         for name, source, sites in files:

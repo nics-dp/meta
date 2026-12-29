@@ -3,8 +3,8 @@
 Run with: python3 .github/tests/test_quality_shard.py
 The go: cases need a go toolchain on PATH (the atoms write real coverage with
 `go test`) and are skipped without one. A stub uvx stands in for crapper and
-mutator and records each call, so the cases check which files reach the tool
-without downloading either. For py: a stub PY_RUNNER runs `python` through this
+records each call, so the cases check which files reach the tool without
+downloading it. For py: a stub PY_RUNNER runs `python` through this
 interpreter, skips the coverage run and stands in for mutmut; for node: a stub
 bunx writes the LCOV report vitest would, and a stub bun installs a Stryker that
 records its files and finds no mutant.
@@ -41,14 +41,8 @@ FLAG = '#USAGE flag "--shard <shard>"'
 
 # One line per call: the tool, then its arguments, separated by \x1f.
 UVX = """#!/usr/bin/env bash
-while [ "$#" -gt 0 ] && [ "$1" != mutator ] && [ "$1" != crapper ]; do shift; done
+while [ "$#" -gt 0 ] && [ "$1" != crapper ]; do shift; done
 { printf '%s' "$1"; shift; printf '\\x1f%s' "$@"; printf '\\n'; } >> "$STUB_UVX_LOG"
-last=${!#}
-if [ -n "${STUB_SURVIVE:-}" ] && [ "$last" = "$STUB_SURVIVE" ]; then
-  echo "SURVIVED $last:1"
-  echo "Total: 1"
-  exit 3
-fi
 echo "Total: 0"
 """
 PY_RUNNER = """#!/usr/bin/env bash
@@ -214,9 +208,8 @@ class AtomShardTest(unittest.TestCase):
             GITHUB_STEP_SUMMARY=str(self.summary),
             GOWORK="off",
             GOFLAGS="",
-            # Preset revisions skip quality_resolve_heads' network lookup.
+            # A preset revision skips quality_resolve_crapper's network lookup.
             QUALITY_CRAPPER_REV="0" * 40,
-            QUALITY_MUTATOR_REV="0" * 40,
         )
         env.update(extra)
         result = subprocess.run(

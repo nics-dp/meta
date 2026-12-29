@@ -169,9 +169,9 @@ before changing any of these; the mechanism is in the code, the history in
   `go:dead-code` atom header. → the module docstring of
   `.github/scripts/lib-dead-code.py`; regression suite
   `python3 .github/tests/test_lib_dead_code.py`.
-- `go:crap`, `py:crap` and `node:crap` run crapper through `uvx` from the default branch of
-  each project (`lib/quality-tools`; neither publishes releases, so nothing is
-  pinned). Each reads coverage
+- `go:crap`, `py:crap` and `node:crap` run crapper through `uvx` from its
+  default branch (`lib/quality-tools`; it publishes no releases, so nothing is
+  pinned); each mutation atom pins its own tool. Each reads coverage
   its own atom writes from the language's test run: Go from go:test's run with
   the -coverpkg rows folded per block (crapper's default `go test ./...` builds
   without the test tags, and an unfolded -coverpkg profile undercounts), plus
@@ -191,12 +191,12 @@ before changing any of these; the mechanism is in the code, the history in
   a `mutate:equivalent "<mutation>" <reason>` comment naming that mutation; a
   waiver no surviving or killed site matches, or one with no mutation or no
   reason, fails the atom, so the waivers cannot outlive the code they excuse.
-  A waived mutant reported killed is only a notice, because mutator counts a
+  A waived mutant reported killed is only a notice, because every tool counts a
   timed-out test run as a kill. Each quoted mutation waives one site: a line
   with two sites of the same mutation needs it named twice, so a site added
   later is not covered by an older marker. `lib/mutate-waive.py` takes the
   comments from the file's tree-sitter grammar, through uvx with the Python
-  and tree-sitter package pins crapper and mutator get; do not match the
+  and tree-sitter package pins crapper gets; do not match the
   source text line by line: that reads marker text inside a string or a
   template literal as a waiver.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
@@ -218,13 +218,7 @@ before changing any of these; the mechanism is in the code, the history in
   reported as reached by no test.
   → the header comment in `.mise/tasks/go/mutate`; regression suite
   `python3 .github/tests/test_go_mutate.py`.
-- mutator decodes each test run's output as strict UTF-8 and crashes on any
-  other byte (a mutant that splits a multibyte character makes a failing test
-  print one), so `quality_mutate_file` hands it the test command through
-  `quality_ascii_output`, which keeps the exit status and cuts the output to
-  printable ASCII; regression suite
-  `python3 .github/tests/test_mutate_ascii_output.py`.
-- `py:mutate` runs mutmut, not mutator, on a temporary copy of the project: its
+- `py:mutate` runs mutmut on a temporary copy of the project: its
   settings can only come from a `pyproject.toml`. It forks one test run per
   mutant and counts one that hangs as killed, so do not trade
   `process_isolation = "forkserver"`, `forkserver_warmup = "none"` or
@@ -245,7 +239,7 @@ before changing any of these; the mechanism is in the code, the history in
   the scan because their logs show source: this repository is public.
   → the header comment of `quality-report.yml`; regression suite
   `python3 .github/tests/test_quality_report.py`.
-- `node:mutate` runs StrykerJS, not mutator, and is the one quality atom that
+- `node:mutate` runs StrykerJS and is the one quality atom that
   reads `.vue` files (their `<script>` blocks). Stryker is installed per run in
   the consumer's `target/stryker`, never as its dependency, so the vitest
   runner's `vitest` import resolves to the consumer's own copy: do not add a

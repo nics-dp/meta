@@ -97,7 +97,7 @@ jobs:
           crap = []        # (score, function, namespace, cc, coverage, check)
           survivors = {}   # file -> [mutation, ...]
           problems = []    # what kept a file or a job from being judged
-          skipped = []     # files mutator cannot build; by design not a finding
+          skipped = []     # files an atom leaves out by design, so not a finding
 
 
           def parse_crap(text, check, c):
@@ -213,7 +213,7 @@ jobs:
               details += ["", "## 存活的 mutant", ""]
               details += [f"- `{f}`（{len(m)}）：{'、'.join(m)}" for f, m in sorted(survivors.items(), key=lambda i: (-len(i[1]), i[0]))]
           if skipped:
-              details += ["", "## 跳過的檔案", "", "mutator 無法建置，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
+              details += ["", "## 跳過的檔案", "", "沒有跑 mutation testing，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
           size = sum(len(line) + 1 for line in body)
           for i, line in enumerate(details):
               size += len(line) + 1

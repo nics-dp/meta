@@ -156,7 +156,8 @@ for f in "${files[@]}"; do
   else
     : > "$log"
   fi
-  quality_mutate_report "$f" "$log" "$status" "$report"
+  cat "$log"
+  quality_mutate_judge "$f" "$log" "$status" "$report"
 done
 
 quality_summary "Mutation testing$(quality_shard_label)" "$report"

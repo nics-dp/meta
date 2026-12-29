@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply the in-source `mutate:equivalent` waivers of one source file to
-mutator's site log for that file.
+the site log a mutation atom wrote for that file.
 
     mutate-waive.py <source> <log>
 
@@ -16,8 +16,7 @@ The marker follows a comment opener (`//`, or `#` in Python), at the start of
 the comment or after another directive in it (`//nolint:x //mutate:equivalent
 ...`). Each quoted string is a mutation as the site log spells it (`<original>
 -> <mutant>`, or `delete <original>`), and the rest of the comment is the
-reason. A mutation that itself holds a double quote cannot be named; mutator's
-operator, boolean and 0/1 mutations hold none.
+reason. A mutation that itself holds a double quote cannot be named.
 
 Each quoted string waives one site. A line can hold several sites with the
 same mutation (`a + b + c` has two `+ -> -`): naming the mutation once waives
@@ -27,13 +26,13 @@ it.
 
 Printed, one line each:
 
-    SURVIVED   a survivor no waiver covers, as mutator printed it
+    SURVIVED   a survivor no waiver covers, as the log has it
     WAIVED     a survivor a waiver covers, with the reason
     STALE      a named mutation with no survivor left to waive: no site on the
                line has it, or the sites that have it are not covered, so
                nothing shows it still survives
     NOTICE     a named mutation with no survivor left to waive whose remaining
-               sites were killed. It does not fail: mutator counts a timed-out
+               sites were killed. It does not fail: every tool counts a timed-out
                test run as a kill, so a mutant no test can kill is still
                reported killed now and then
     MALFORMED  a marker that names no mutation, names an empty one, or gives
@@ -51,7 +50,7 @@ times than the line has it. A shard cannot know that an ELSEWHERE site was
 killed and left its waiver free, so it reports a survivor an unsharded run
 would waive; naming the mutation once per site passes in both.
 
-Sites are matched by line number alone: the log names the file from mutator's
+Sites are matched by line number alone: the log names the file from the tool's
 root, <source> from the working directory, and one call covers one file. The
 log is split at newlines only, as the caller's own count of its SURVIVED lines
 is. Exits 0 when nothing is SURVIVED, STALE or MALFORMED, 1 when something is,
@@ -66,7 +65,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-# The grammar for each extension the mutation atoms hand to mutator.
+# The grammar for each extension the mutation atoms mutate.
 GRAMMARS = {
     ".go": "go",
     ".py": "python",

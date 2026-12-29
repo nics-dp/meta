@@ -205,8 +205,7 @@ class ProjectTest(unittest.TestCase):
 
     def run_atom(self, files, keep=False, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "usage_"))}
-        env.update(usage_files=files, QUALITY_REPORT=str(self.report), QUALITY_CRAPPER_REV="0" * 40,
-                   QUALITY_MUTATOR_REV="0" * 40, **extra)
+        env.update(usage_files=files, QUALITY_REPORT=str(self.report), **extra)
         run = subprocess.run(["bash", str(ATOM)], cwd=self.repo, env=env, capture_output=True, text=True)
         if not keep:
             self.assertFalse((self.repo / "target/stryker").exists(), "the atom removes what it installed")
