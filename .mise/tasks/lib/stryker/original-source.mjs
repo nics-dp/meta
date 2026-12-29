@@ -34,9 +34,19 @@ if (!isMainThread && !fs[PATCHED]) {
   // as uncovered.
   const stryker = (globalThis.__stryker__ ??= {})
   stryker.mutantCoverage ??= { static: {}, perTest: {} }
-  const { readFileSync, readFile } = fs
+  const { readFileSync: readSync, readFile, openSync, open } = fs
+  // readFileSync itself opens the file with fs.openSync.
+  let reading = false
+  const readFileSync = (...args) => {
+    reading = true
+    try {
+      return readSync(...args)
+    } finally {
+      reading = false
+    }
+  }
   const redirect = (path, data) => {
-    // An open file, a descriptor or a FileHandle, does not say which path it has.
+    // An open file, a descriptor or a FileHandle, was redirected when it was opened.
     if (typeof path === 'number' || typeof path.fd === 'number' || !String(data).includes(INSTRUMENTED)) return undefined
     return original(path.href ? fileURLToPath(path.href) : String(path))
   }
@@ -58,5 +68,16 @@ if (!isMainThread && !fs[PATCHED]) {
       return source ? readFile(source, ...rest, done) : done(error, data)
     })
   }
+  /** The file to open for a path: the project's own if it is one Stryker instrumented. */
+  const opened = (path, flags) => {
+    if (reading || !['r', fs.constants.O_RDONLY, undefined, null].includes(flags)) return path
+    const file = path?.href ? fileURLToPath(path.href) : String(path)
+    if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(file) || !fs.existsSync(file)) return path
+    return redirect(path, readFileSync(file)) ?? path
+  }
+  fs.openSync = (path, ...rest) => openSync(opened(path, rest[0]), ...rest)
+  fs.open = (path, ...rest) => open(opened(path, typeof rest[0] === 'function' ? undefined : rest[0]), ...rest)
+  const promisedOpen = fs.promises.open
+  fs.promises.open = async (path, ...rest) => promisedOpen(opened(path, rest[0]), ...rest)
   syncBuiltinESMExports()
 }

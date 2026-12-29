@@ -54,7 +54,7 @@ const big = LIMIT > 2 // mutate:equivalent "> -> >=" "LIMIT > 2 -> true" LIMIT i
 
 <template><p>{{ props.kind }} {{ LIMIT }} {{ big }}</p></template>
 """
-TEST = """import { copyFileSync, readFileSync } from 'node:fs'
+TEST = """import { copyFileSync, createReadStream, open as openFile, openSync, readFileSync } from 'node:fs'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { open, readFile } from 'node:fs/promises'
@@ -70,9 +70,18 @@ test('source text', () => {
   expect(readFileSync('src/Box.vue', 'utf8')).toBe(raw)
 })
 test('source text through an open file', async () => {
-  const handle = await open('src/Box.vue')
-  expect(await readFile(handle, 'utf8')).toContain('<script setup')
-  await handle.close()
+  for (const read of [(handle) => handle.readFile('utf8'), (handle) => readFile(handle, 'utf8')]) {
+    const handle = await open('src/Box.vue')
+    expect(await read(handle)).toBe(raw)
+    await handle.close()
+  }
+  expect(readFileSync(openSync('src/Box.vue'), 'utf8')).toBe(raw)
+  const fd = await new Promise((done) => openFile('src/Box.vue', (_, fd) => done(fd)))
+  expect(readFileSync(fd, 'utf8')).toBe(raw)
+  const chunks = []
+  for await (const chunk of createReadStream('src/Box.vue', 'utf8')) chunks.push(chunk)
+  expect(chunks.join('')).toBe(raw)
+  await expect(open('src/none.ts')).rejects.toThrow('ENOENT')
 })
 test('source text of a copy', () => {
   copyFileSync('src/Box.vue', 'copy.vue')
