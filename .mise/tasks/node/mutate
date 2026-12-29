@@ -41,9 +41,14 @@ source "$lib/quality-tools"
 quality_shard_parse node:mutate "${usage_shard:-}" || exit 2
 
 # The tests run on the project's own Node, as in node:test; a version under
-# `#MISE tools=` would replace that one. This is for a project without any.
+# `#MISE tools=` would replace that one. This is for a project without any, or
+# with one older than StrykerJS starts on.
 node=(node)
-command -v node > /dev/null || node=(mise exec node@24.24.0 -- node)
+version=$(node -p process.versions.node 2> /dev/null) || version=0
+if [ "${version%%.*}" -lt 22 ]; then
+  [ "$version" = 0 ] || echo "node:mutate: StrykerJS needs Node 22 or later, found $version; running the tests on the atom's own" >&2
+  node=(mise exec node@24.24.0 -- node)
+fi
 
 files=()
 # shellcheck disable=SC2154

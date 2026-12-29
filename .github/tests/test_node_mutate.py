@@ -318,6 +318,20 @@ class FailedRunTest(ProjectTest):
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r"ran by node@24\.")
 
+    def test_a_node_too_old_for_stryker(self):
+        old = self.tmp / "old"
+        old.mkdir()
+        (old / "node").write_text(
+            f"#!/bin/bash\nexec {shutil.which('node')} -r {self.tmp}/version.js \"$@\"\n")
+        (old / "node").chmod(0o755)
+        (self.tmp / "version.js").write_text(
+            "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '20.19.0' } })")
+        self.path = f"{old}{os.pathsep}{self.path}"
+        code, out, _ = self.stub("console.log('ran by', process.env.STUB_MISE); process.exit(1)")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"ran by node@24\.")
+        self.assertIn("StrykerJS needs Node 22 or later, found 20.19.0", out)
+
     def test_leftover_of_a_killed_run(self):
         left = self.repo / "target/stryker"
         left.mkdir(parents=True)
