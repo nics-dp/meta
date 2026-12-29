@@ -27,7 +27,9 @@ so a double quote is written as a single one. The log ends with a Total line.
                test for a line <lcov> says the tests run. It matches a call by
                module name, so a file loaded under another name ends up here
 
-<logs>/unjudged gets one line per file and cause of its ERRORED mutants.
+<logs>/unjudged gets one line per file and cause of its ERRORED mutants, and one
+for its `pragma: no mutate` comments: mutmut makes no mutant where one says so,
+which would get past every check a waiver has to meet.
 
 --shard writes no log. It prints the names mutmut has for the mutants of shard
 k of n, for `mutmut run` and, as the lines of <names>, for --mine. The mutants
@@ -38,9 +40,11 @@ on the same line, are dealt out as one: which of them it waives depends on which
 survived.
 """
 import ast
+import io
 import json
 import re
 import sys
+import tokenize
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -102,20 +106,24 @@ def read_hits(lcov):
 
 def statement_starts(source):
     """{line: first line of the innermost statement on it}: coverage.py counts a
-    statement at its first line only. A def counts as run once it is imported,
+    statement, an except and a case at its first line only. A def counts as run once it is imported,
     so its parameters go by the first statement of the body, and one with its
     body on the same line has no line that tells: 0."""
-    starts = {}
-    statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
-    for node in sorted(statements, key=lambda node: (node.lineno, -node.end_lineno)):
-        counted = node.lineno
+    starts, statements = {}, []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.stmt, ast.ExceptHandler)):
+            statements.append((node.lineno, node.end_lineno, node))
+        elif isinstance(node, ast.match_case):
+            statements.append((node.pattern.lineno, node.body[-1].end_lineno, node))
+    for first, last, node in sorted(statements, key=lambda statement: (statement[0], -statement[1])):
+        counted = first
         if isinstance(node, FUNCTION):
             counted = node.body[1 if ast.get_docstring(node) is not None and len(node.body) > 1 else 0].lineno
-        for line in range(node.lineno, node.end_lineno + 1):
+        for line in range(first, last + 1):
             starts[line] = counted
-    for node in statements:
-        if isinstance(node, FUNCTION) and starts[node.lineno] == node.lineno:
-            starts[node.lineno] = 0
+    for first, _, node in statements:
+        if isinstance(node, FUNCTION) and starts[first] == first:
+            starts[first] = 0
     return starts
 
 
@@ -134,12 +142,17 @@ def sites(source, mutated, spans, meta):
     for key, code in meta["exit_code_by_key"].items():
         mutant = key.rpartition(".")[2]
         function = mutant.rpartition("__mutmut_")[0]
-        original = text(f"{function}__mutmut_orig")
-        offset, description = difference(original, text(mutant))
+        original, changed = text(f"{function}__mutmut_orig"), text(mutant)
         # The function's place in the source, among others of the same text.
         name = function.rpartition("ǁ")[2] if "ǁ" in function else function[2:]
-        row, column = meta["source_span_by_key"][key][:2]
+        row, column, end_row, end_column = meta["source_span_by_key"][key]
         at = line_offsets[row - 1] + column
+        if original == changed:
+            # 1e+20 plus one is written 1e+20 again.
+            same = clip(source[at : line_offsets[end_row - 1] + end_column])
+            yield row, f"{same} -> {same}", code, key
+            continue
+        offset, description = difference(original, changed)
         body = source.rfind(name + original, 0, at + len(name + original))
         line = source.count("\n", 0, body + len(name) + offset) + 1 if body >= 0 else row
         yield line, description, code, key
@@ -155,27 +168,49 @@ def why(code, status):
     return f"the test run ended with status {code}"
 
 
+def at_lines(lines):
+    return f"(line {', '.join(map(str, sorted(set(lines))[:10]))})"
+
+
+def pragmas(source):
+    """The lines of the comments that keep mutmut from making mutants, by the
+    test its pragma_handling.py has for them; what follows (block, start, class)
+    only says for how much."""
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    comments = [token for token in tokens if token.type == tokenize.COMMENT]
+    return [c.start[0] for c in comments if "# pragma:" in c.string and "no mutate" in c.string]
+
+
 def read_sites(project, mutants, file, status=None):
-    """(source, its sites, None), or (source, [], why mutmut made none)."""
+    """(source, its sites, what keeps mutants of it from being judged); the
+    sites are None when mutmut made none."""
     source = (project / file).read_text(encoding="utf-8")
-    if not any(isinstance(node, FUNCTION) for node in ast.walk(ast.parse(source))):
-        return source, [], None
+    try:
+        nodes = list(ast.walk(ast.parse(source)))
+    except SyntaxError as error:
+        return source, None, [f"not valid Python: {error.msg} (line {error.lineno})"]
+    if not any(isinstance(node, FUNCTION) for node in nodes):
+        return source, [], []
+    left_out = pragmas(source)
+    problems = [
+        f"mutants left out by a pragma: no mutate comment; use mutate:equivalent instead {at_lines(left_out)}"
+    ] if left_out else []
     meta = mutants / f"{file}.meta"
     if not meta.is_file():
-        return source, [], f"mutmut made no mutants, it exited {status}"
+        return source, None, [*problems, f"mutmut made no mutants, it exited {status}"]
     mutated = (mutants / file).read_text(encoding="utf-8")
     if mutated == source:
         # It writes its imports into every file it can parse.
-        return source, [], "mutmut could not parse it"
+        return source, None, [*problems, "mutmut could not parse it"]
     spans = json.loads((mutants / f"{file}.spans").read_text())["spans"]
-    return source, list(sites(source, mutated, spans, json.loads(meta.read_text()))), None
+    return source, list(sites(source, mutated, spans, json.loads(meta.read_text()))), problems
 
 
 def shard(argv):
     (k, n), project, mutants = map(int, argv[0].split("/")), Path(argv[1]), Path(argv[2])
     turns, mine, total = {}, [], 0
     for file in sorted(set(argv[3:])):
-        for line, description, _, name in read_sites(project, mutants, file)[1]:
+        for line, description, _, name in read_sites(project, mutants, file)[1] or []:
             total += 1
             if turns.setdefault((file, line, description), len(turns)) % n == k:
                 mine.append(name)
@@ -196,9 +231,10 @@ def main(argv):
     unjudged = []
     totals = Counter()
     for file in argv[6:]:
-        source, found, problem = read_sites(project, mutants, file, status)
-        if problem:
-            unjudged.append(f"{file}: {problem}")
+        # The same in every shard, so that the weekly report lists each once.
+        source, found, problems = read_sites(project, mutants, file, status)
+        unjudged += [f"{file}: {problem}" for problem in problems]
+        if found is None:
             continue
         waived = "mutate:equivalent" in source
         if mine is not None and not waived and not any(name in mine for *_, name in found):
@@ -226,8 +262,7 @@ def main(argv):
             count[verdict] += 1
             out.append(f"{verdict:<9} {file}:{line} {description}")
         for cause, at in errors.items():
-            where = ", ".join(map(str, sorted(set(at))[:10]))
-            unjudged.append(f"{file}: {len(at)} mutant(s) without a verdict, {cause} (line {where})")
+            unjudged.append(f"{file}: {len(at)} mutant(s) without a verdict, {cause} {at_lines(at)}")
         killed, survived, uncovered = count["KILLED"], count["SURVIVED"], count["UNCOVERED"]
         judged = killed + survived
         score = f"{100 * killed / judged:.1f}%" if judged else "n/a"

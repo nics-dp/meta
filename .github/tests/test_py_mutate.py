@@ -95,10 +95,11 @@ def mutmut_files(source, module, functions):
             mutant = f"{mangled}__mutmut_{i}"
             assert text.count(old) == 1, old
             add(mutant, text.replace(old, new).replace(short, mutant, 1))
-            before = source[: source.index(text) + text.index(old)]
-            line = before.count("\n") + 1
+            start = source.index(text) + text.index(old)
             codes[f"{module}.{mutant}"] = status
-            places[f"{module}.{mutant}"] = [line, len(before) - before.rfind("\n") - 1, line, 0]
+            places[f"{module}.{mutant}"] = [
+                part for at in (start, start + len(old)) for part in (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1)
+            ]
     return {"code": code, "spans": spans, "meta": {"exit_code_by_key": codes, "source_span_by_key": places}}
 
 
@@ -195,6 +196,63 @@ class PyMutateTest(unittest.TestCase):
         files = {"code": self.ADD, "spans": {}, "meta": {"exit_code_by_key": {}, "source_span_by_key": {}}}
         report = self.mutate(self.ADD, mutants={"pkg/calc.py": files})
         self.assertIn("UNREADABLE pkg/calc.py: mutmut could not parse it", report)
+
+    def test_a_file_that_is_not_python_is_reported(self):
+        for shard in ("", "0/2"):
+            with self.subTest(shard=shard):
+                report = self.mutate("def broken(:\n", says="Traceback", exit=1, env={"usage_shard": shard})
+                self.assertTrue(any(r.startswith("UNREADABLE pkg/calc.py: not valid Python: ") for r in report), report)
+
+    def test_a_pragma_does_not_pass(self):
+        source = (
+            'TEXT = "# pragma: no mutate"\n\n\ndef add(a, b):  # pragma: no mutate block\n    return a + b\n\n\n'
+            "def cut(a, b):\n    # pragma: no mutate start\n    c = a - b\n    # pragma: no mutate end\n    return c\n"
+        )
+        _, cut = source.split("\n\n\n", 1)[1].split("\n\n\n")
+        want = (
+            "UNREADABLE pkg/calc.py: mutants left out by a pragma: no mutate comment; "
+            "use mutate:equivalent instead (line 4, 9, 11)"
+        )
+        functions = [("cut", cut, [("return c", "return None", 1)])]
+        self.assertIn(want, self.mutate(source, functions))
+        for _, report in self.shards(2, source, functions, expect=[1, 1]):
+            self.assertIn(want, report)
+        # mutmut gives up on a start without its end, and on all files with it.
+        report = self.mutate(source.replace("# pragma: no mutate end", "#"), says="PragmaParseError", exit=1)
+        self.assertIn("UNREADABLE pkg/calc.py: mutmut made no mutants, it exited 1", report)
+        self.assertIn(want.replace(", 11)", ")"), report)
+        for text in ('"# pragma: no mutate"', "1  # pragma: no cover", "1  # no mutate"):
+            with self.subTest(text=text):
+                kept = f"def one():\n    return {text}\n"
+                self.mutate(kept, [("one", kept, [("return", "yield", 1)])], expect=0)
+
+    def test_a_mutant_with_the_text_of_the_original(self):
+        # What mutmut makes of 1e+20 + 1.
+        source = "def big(x):\n    return x + 1e+20\n"
+        report = self.mutate(source, [("big", source, [("1e+20", "1e+20", 0)])])
+        self.assertIn("SURVIVED  pkg/calc.py:2 1e+20 -> 1e+20", report)
+
+    def test_an_except_or_case_no_test_reaches_is_uncovered(self):
+        source = (
+            "def pick(x):\n    try:\n        x()\n    except (ValueError, KeyError):\n        return 1\n"
+            "    match x:\n        case 2:\n            return 3\n        case 4 if x > 5:\n            return 6\n"
+        )
+        hits = {1: 1, 2: 1, 3: 1, 4: 0, 5: 0, 6: 1, 7: 1, 8: 0, 9: 0, 10: 0}
+        lcov = "SF:pkg/calc.py\n" + "".join(f"DA:{line},{n}\n" for line, n in hits.items()) + "end_of_record\n"
+        mutants = [("KeyError", "None", 0), ("case 2", "case 3", 0), ("case 4", "case 5", 0), ("> 5", ">= 5", 0)]
+        report = self.mutate(source, [("pick", source, mutants)], lcov=lcov)
+        self.assertEqual([r for r in report if r.startswith("SURVIVED")], ["SURVIVED  pkg/calc.py:7 2 -> 3"])
+        self.assertRegex(report[-1], r"^Total +0 +1 +3 +4 +0\.0%$")
+
+    def test_a_file_has_one_name_and_is_in_the_project(self):
+        spellings = f"pkg/calc.py ./pkg/calc.py {self.repo}/pkg/calc.py"
+        functions = [("add", self.ADD, [("a + b", "a - b", 1)])]
+        report = self.mutate(self.ADD, functions, expect=0, env={"usage_files": spellings})
+        self.assertEqual(report[1:], ["== pkg/calc.py (exit 0)", report[-1]])
+        for env in ({"usage_files": "../calc.py"}, {"usage_files": "/calc.py"}, {"PY_TEST_PATHS": f"{self.repo}/tests"}):
+            with self.subTest(env=env):
+                self.mutate(self.ADD, functions, expect=2, env=env)
+                self.assertRegex(self.out, "is not a (file of this|path inside the) project")
 
     def test_a_file_without_a_function_is_not_handed_to_mutmut(self):
         for source, expect, word in [("LIMIT = 9\n", 0, "Total "), ('LIMIT = 9  #mutate:equivalent "9 -> 10" x\n', 1, "STALE ")]:
@@ -410,20 +468,43 @@ class PyMutateTest(unittest.TestCase):
             "    @classmethod\n"
             "    @_mutmut_mutated(mutants, is_classmethod=True)\n"
             "    def two(cls): return 2\n"
+            "    @classmethod\n"
+            "    def two_1(cls): return 3\n"
+            "    @_mutmut_mutated(mutants)\n"
             "    def one(self): return 1\n"
-            "mutants['one'] = _mutmut_get_class_attribute(Box, 'one')\n"
-            "print(Box.two(), mutants['one'](Box()))\n"
+            "    def one_1(self): return 4\n"
+            "for name in ('two_1', 'one_1'):\n"
+            "    mutants[name] = _mutmut_get_class_attribute(Box, name)\n"
+            "print(Box.two(), Box().one())\n"
         )
         installed = self.tmp / "site/mutmut/mutation"
         installed.mkdir(parents=True)
         for made in ("site/mutmut/__init__.py", "site/mutmut/mutation/__init__.py"):
             (self.tmp / made).write_text("")
         (installed / "trampoline.py").write_text("raise SystemExit('the installed mutmut')\n")
-        for search, want in [(path, "2 1"), (f"{path}{os.pathsep}{self.tmp / 'site'}", "the installed mutmut")]:
+        for search, mutant, want in [
+            (path, "", "2 1"),
+            (path, "other.one_1", "2 1"),
+            (f"{path}{os.pathsep}{self.tmp / 'site'}", "", "the installed mutmut"),
+        ]:
             run = subprocess.run(
-                [sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": search}, capture_output=True, text=True
+                [sys.executable, "-B", "-c", code],
+                env={**os.environ, "PYTHONPATH": search, "MUTANT_UNDER_TEST": mutant},
+                capture_output=True,
+                text=True,
             )
             self.assertEqual((run.stdout + run.stderr).strip(), want)
+        # A mutant the test run is for is run here as well.
+        for method, mutant, value in [("two", "two_1", 3), ("one", "one_1", 4)]:
+            only = code.replace("print(Box.two(), Box().one())", f"print(Box().{method}())")
+            only = only.replace("('two_1', 'one_1')", f"('{mutant}',)")
+            run = subprocess.run(
+                [sys.executable, "-B", "-c", only],
+                env={**os.environ, "PYTHONPATH": path, "MUTANT_UNDER_TEST": f"__main__.{mutant}"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual((run.stdout + run.stderr).strip(), str(value))
 
 
 if __name__ == "__main__":

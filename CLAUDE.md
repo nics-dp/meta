@@ -231,7 +231,9 @@ before changing any of these; the mechanism is in the code, the history in
   time for. Every shard makes the same list and takes every nth of it; the
   mutants of one line that make the same change stay together, because a
   waiver cannot tell them apart, and a file with a waiver lists the other
-  shards' mutants as ELSEWHERE, so none reads as stale there.
+  shards' mutants as ELSEWHERE, so none reads as stale there. mutmut's own
+  `# pragma: no mutate` is no way around a waiver: it names no mutation, needs
+  no reason and never goes stale, so a file that has one fails.
   → the header comment in `.mise/tasks/py/mutate`, `lib/mutmut-sites.py`;
   regression suite `python3 .github/tests/test_py_mutate.py`.
 - CRAP and mutation testing run in the consumers' weekly `quality-scan.yml`
