@@ -32,8 +32,11 @@ and the polyrepo map before judging blast radius).
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
   `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
   atoms, `gremlins-sites.py` and `mutmut-sites.py`, which turn a tool's report
-  into the site log that pass reads, and `stryker/`, the packages and
-  configuration `node:mutate` runs StrykerJS with.
+  into the site log that pass reads, `mutmut-settings.py`, which writes
+  mutmut's settings into `py:mutate`'s copy of a `pyproject.toml`,
+  `mutmut-absent/`, which stands in for mutmut where a test starts Python
+  without it, and `stryker/`, the packages and configuration `node:mutate`
+  runs StrykerJS with.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -203,10 +206,11 @@ before changing any of these; the mechanism is in the code, the history in
   `python3 .github/tests/test_quality_shard.py`,
   `python3 .github/tests/test_mutate_waivers.py`.
 - `go:mutate` runs gremlins, pinned in its `#MISE tools=` header to a commit of
-  gremlins' main branch because no release has `--shard` yet; `renovate.json`
-  offers nothing below v0.11.0. Its shards split mutants, not files, so a file
-  with a `mutate:equivalent` waiver is judged in several shards: each shard
-  lists every mutant once more and leaves the waivers of the others alone.
+  gremlins' main branch because no release has `--shard` yet; `allowedVersions`
+  in `renovate.json` holds the releases without it back. Its shards split
+  mutants, not files, so a file with a `mutate:equivalent` waiver is judged in
+  several shards: each shard lists every mutant once more and leaves the waivers
+  of the others alone.
   `lib/gremlins-sites.py` names a mutant by its operators (`> -> >=`), which is
   what a waiver quotes; gremlins has no constant, boolean or `!` mutants, so a
   waiver that names one is stale. A mutant that runs out of time or over
@@ -250,7 +254,7 @@ before changing any of these; the mechanism is in the code, the history in
   reads `.vue` files (their `<script>` blocks). Stryker is installed per run in
   the consumer's `target/stryker`, never as its dependency, so the vitest
   runner's `vitest` import resolves to the consumer's own copy: do not add a
-  vitest there. Four things in `lib/stryker` keep a run from failing or lying:
+  vitest there. The helpers in `lib/stryker` keep a run from failing or lying:
   `vue-macros.mjs` leaves Vue's compiler macros alone, `waiver-comments.mjs`
   keeps a waiver out of the mutant's name it quotes, `original-source.mjs`
   gives a test that reads a source file as text the uninstrumented one, and
@@ -430,8 +434,8 @@ before changing any of these; the mechanism is in the code, the history in
   `vulnerabilityAlerts.automerge` merges it once its checks pass. Renovate
   applies `vulnerabilityAlerts` after every package rule, so that covers a
   major fix and a repository's `automerge: false` too. No other update
-  automerges. meta's package rules only group dependencies and set release age
-  and schedule. → `renovate.json`,
+  automerges. meta's package rules only group dependencies, set release age and
+  schedule, and hold back the releases an atom cannot use. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`

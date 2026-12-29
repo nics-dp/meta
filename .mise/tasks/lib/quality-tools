@@ -506,8 +506,8 @@ quality_mutate_judge() {
     [ -n "$verdict" ] && printf '%s\n' "$verdict"
     grep -E '^(Total|UNREADABLE) ' "$one" || true
   } >> "$report"
-  # After every file: a run that hits the job timeout still leaves the files it
-  # finished, without the title line of a finished report.
+  # After every file: a run that is cut short here leaves the files it judged,
+  # without the title line of a finished report.
   [ -z "${QUALITY_REPORT:-}" ] || cp "$report" "$QUALITY_REPORT"
   [ "$code" -gt "$QUALITY_MUTATE_WORST" ] && QUALITY_MUTATE_WORST=$code
   return 0

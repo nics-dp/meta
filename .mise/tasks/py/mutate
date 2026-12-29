@@ -22,7 +22,8 @@
 #
 # mutmut reads its settings from pyproject.toml and its tests run inside the
 # mutated tree, so both live in a temporary copy of the project's files; the
-# project itself is not written to.
+# project itself is not written to. uv's --with adds mutmut to the environment
+# PY_RUNNER selects, so here PY_RUNNER has to be a `uv run`.
 #
 # A test run that hangs counts as killed, so a run must not hang for a reason of
 # its own. Threads a library started (OpenMP, JAX) are gone in a fork, and the

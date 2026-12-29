@@ -667,9 +667,9 @@ jobs:
             exit "$cleanup_status"
           fi
 
-      # Under always(): a mutation run that failed or hit the job timeout still
-      # hands over the files it finished. quality-report.yml derives the same name
-      # from the job's name.
+      # Under always(): a run that failed has findings to hand over. One that hit the
+      # job timeout has no report, as the mutation tools write theirs at the end.
+      # quality-report.yml derives the same name from the job's name.
       - name: Name quality report
         id: quality-report
         if: ${{ always() && inputs.quality_report }}
