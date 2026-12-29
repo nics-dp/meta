@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 ATOM = ROOT / ".mise/tasks/node/mutate"
@@ -85,13 +86,24 @@ class SiteLogTest(unittest.TestCase):
         return run.stdout.splitlines()
 
     def test_every_status(self):
-        # An errored mutant is neither killed nor survived, an ignored one is no site.
-        statuses = ["Killed", "Timeout", "Survived", "NoCoverage", "RuntimeError", "CompileError", "Ignored"]
+        # An errored mutant is neither killed nor survived.
+        statuses = ["Killed", "Timeout", "Survived", "NoCoverage", "RuntimeError", "CompileError"]
         lines = self.log("x", *(mutant(1, 1, 2, "y", s) for s in statuses))
         self.assertEqual([line.split()[0] for line in lines[:-2]],
                          ["KILLED", "KILLED", "SURVIVED", "UNCOVERED", "ERRORED", "ERRORED"])
         self.assertEqual(lines[-2:], [
             "Total 2 1 1", "UNREADABLE a.ts: 2 mutant(s) without a verdict, no reason given (line 1, 1)"])
+
+    def test_only_a_compiler_macro_is_no_site(self):
+        def lines(reason, macro):
+            with mock.patch.dict(os.environ, STRYKER_MACRO_REASON=macro):
+                return self.log("x", {**mutant(1, 1, 2, "y", "Ignored"), "statusReason": reason})
+
+        self.assertEqual(lines("Vue compiler macro 1f", "Vue compiler macro 1f"), ["Total 0 0 0"])
+        for reason, macro in (("Vue compiler macro", "Vue compiler macro 1f"), ("", "")):
+            self.assertEqual(lines(reason, macro)[1:], [
+                "Total 0 0 0", "UNREADABLE a.ts: 1 mutant(s) without a verdict, "
+                "left out by a Stryker disable comment; use mutate:equivalent instead (line 1)"])
 
     def test_reasons_for_no_verdict(self):
         outside = "An error occurred outside of a test run: /sandbox/a.test.ts: x is undefined\n/sandbox/b.test.ts: y"
@@ -370,6 +382,16 @@ class RealRunTest(ProjectTest):
         self.assertNotRegex(out, r"src/Box\.vue:[3-8] ")
         # Another Vue function under a macro's name is not one.
         self.assertIn("KILLED    src/alias.ts:2 + -> -", out)
+
+    def test_a_disable_comment_does_not_pass(self):
+        self.project(**{
+            "a.ts": "// Stryker disable next-line all: Vue compiler macro\nexport const over = (n: number) => n > 1\n",
+            "a.test.ts": "import { expect, test } from 'vitest'\nimport { over } from './a'\n"
+                         "test('over', () => expect(over(2)).toBe(true))\n",
+        })
+        code, out, report = self.run_atom("src/a.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertEqual(code, 1, out)
+        self.assertIn("left out by a Stryker disable comment", report)
 
 
 if __name__ == "__main__":

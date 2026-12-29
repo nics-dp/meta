@@ -16,8 +16,9 @@
 # not the template. A surviving mutant or a failing first run fails the atom,
 # except a survivor waived on its own line by a `mutate:equivalent` comment; a
 # stale or malformed waiver fails it too (lib/mutate-waive.py). A mutant whose
-# test run ended in an error got no verdict: it counts as neither killed nor
-# survived, and fails the atom with an UNREADABLE line. Outside a pull request, with no files named
+# test run ended in an error, or that a `Stryker disable` comment left out, got
+# no verdict: it counts as neither killed nor survived, and fails the atom with
+# an UNREADABLE line. Outside a pull request, with no files named
 # and no --all, there is nothing to mutate. --all takes hours on a large
 # package: run it sharded, on a schedule.
 #
@@ -120,7 +121,8 @@ echo '*' > "$tool/.gitignore"
 bun install --cwd "$tool" --omit=peer --minimum-release-age=604800 --silent
 
 STRYKER_FILES=$(printf '%s\n' "${files[@]}")
-export STRYKER_FILES
+STRYKER_MACRO_REASON="Vue compiler macro $(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+export STRYKER_FILES STRYKER_MACRO_REASON
 run_stryker() {
   code=0
   "${node[@]}" "$tool/node_modules/@stryker-mutator/core/bin/stryker.js" run "$tool/stryker.config.mjs" \
@@ -150,7 +152,7 @@ for f in "${files[@]}"; do
   echo "==> $f"
   status=$code
   if [ "$code" -eq 0 ]; then
-    # A source it cannot parse has no waiver here, and quality_mutate_judge fails it.
+    # A source whose waivers cannot be read has none here, and its waiver pass below fails.
     waivers=$(quality_waiver_spans "$f") || waivers=""
     "${node[@]}" "$tool/site-log.mjs" "$tool/mutation.json" "$f" "$waivers" > "$log"
     ! grep -q '^SURVIVED' "$log" || status=3

@@ -13,7 +13,9 @@ const MACROS = new Set([
   'defineSlots',
   'defineExpose',
 ])
-const REASON = 'Vue compiler macro'
+// A `Stryker disable` comment can give any reason, so the atom makes one up for
+// each run, and site-log.mjs takes no other for a macro's.
+const REASON = process.env.STRYKER_MACRO_REASON
 
 // A function that shares a macro's name is declared, or imported from elsewhere
 // or under another name.

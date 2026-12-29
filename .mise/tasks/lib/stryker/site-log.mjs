@@ -15,6 +15,7 @@ import { relative } from 'node:path'
 const [report, file, waivers = ''] = process.argv.slice(2)
 const STATUS = { Killed: 'KILLED', Timeout: 'KILLED', Survived: 'SURVIVED', NoCoverage: 'UNCOVERED' }
 const LIMIT = 60
+const MACRO = process.env.STRYKER_MACRO_REASON
 
 // The report names a file by its path from the working directory, and leaves
 // out a file without mutants.
@@ -85,7 +86,8 @@ const describe = ({ line, text, mark, lossy }) =>
 
 const count = { KILLED: 0, SURVIVED: 0, UNCOVERED: 0 }
 /** Why a mutant has no verdict, from the reason Stryker gives. */
-function unjudged({ statusReason = 'no reason given' }) {
+function unjudged({ status, statusReason = 'no reason given' }) {
+  if (status === 'Ignored') return 'left out by a Stryker disable comment; use mutate:equivalent instead'
   // Stryker words every run it had to give up this way, not only a dead process.
   const gaveUp = /^Test runner crashed\..*?the error message was: (?:Error: )?(.*)/.exec(statusReason)
   if (gaveUp && /exited unexpectedly|out of memory|has crashed/.test(gaveUp[1])) return 'the test process died'
@@ -95,7 +97,7 @@ function unjudged({ statusReason = 'no reason given' }) {
 }
 const without = new Map()
 for (const mutant of sites
-  .filter(({ status }) => status !== 'Ignored')
+  .filter(({ status, statusReason }) => status !== 'Ignored' || !MACRO || statusReason !== MACRO)
   .sort((a, b) => a.location.start.line - b.location.start.line || a.location.start.column - b.location.start.column)) {
   const status = STATUS[mutant.status] ?? 'ERRORED'
   if (status in count) count[status] += 1
