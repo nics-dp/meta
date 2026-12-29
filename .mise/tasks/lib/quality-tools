@@ -125,7 +125,7 @@ quality_files() {
 # filtered). Tests, test trees, vendored or installed dependencies and build
 # configuration are not scored: they are what exercises the code, not the code
 # at risk. crapper does not parse Vue single-file components, so node takes
-# .ts/.tsx/.js family files only.
+# .ts/.tsx/.js family files only, plus any pathspec named after the base ref.
 quality_go_sources() {
   local files
   files=$(quality_files "${1:-}" '*.go') || return 1
@@ -138,7 +138,7 @@ quality_py_sources() {
 }
 quality_node_sources() {
   local files
-  files=$(quality_files "${1:-}" '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts') || return 1
+  files=$(quality_files "${1:-}" '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts' "${@:2}") || return 1
   printf '%s\n' "$files" | awk 'NF && !/(^|\/)(node_modules|dist|__tests__|tests?)\// && !/\.(test|spec)\.[cm]?[jt]sx?$/ && !/\.d\.[cm]?ts$/ && !/(^|\/)[^\/]*\.config\.[cm]?[jt]s$/'
 }
 
@@ -1048,6 +1048,17 @@ quality_mutate_file() {
   one=$(mktemp)
   echo "==> $file ($test_cmd)"
   quality_mutator "${args[@]}" --test-command "$(quality_ascii_output "$test_cmd")" "$target" > "$one" 2>&1 || code=$?
+  quality_mutate_report "$file" "$one" "$code" "$report"
+  rm -f "$one"
+}
+
+# quality_mutate_report <file> <site log> <status> <report>: the part of
+# quality_mutate_file after the run, which node:mutate calls with the site log
+# it makes from Stryker's report (its UNREADABLE lines list the mutants whose
+# test run gave no verdict).
+quality_mutate_report() {
+  local file=$1 one=$2 code=$3 report=$4 verdict=""
+  local logged judged waive=0 failing=0 unreadable=""
   cat "$one"
   quality_mutate_judge "$file" "$one" "$code" "$report"
   rm -f "$one"
@@ -1101,7 +1112,7 @@ quality_mutate_judge() {
   {
     echo "== $file (exit $code)"
     [ -n "$verdict" ] && printf '%s\n' "$verdict"
-    grep -E '^Total' "$one" || true
+    grep -E '^(Total|UNREADABLE) ' "$one" || true
   } >> "$report"
   # After every file: a run that hits the job timeout still leaves the files it
   # finished, without the title line of a finished report.
@@ -1123,7 +1134,7 @@ quality_mutate_exit() {
     0) return "$failed" ;;
     3) echo "$1: surviving mutants (see SURVIVED lines)" >&2 ;;
     2) echo "$1: baseline tests failed before any mutant ran" >&2 ;;
-    *) echo "$1: mutator exited $QUALITY_MUTATE_WORST" >&2 ;;
+    *) echo "$1: the mutation run exited $QUALITY_MUTATE_WORST" >&2 ;;
   esac
   return 1
 }

@@ -1,0 +1,16 @@
+export default {
+  // Every entry is a glob pattern: a [ in a file name must match itself.
+  mutate: process.env.STRYKER_FILES.split('\n').map((file) => file.replace(/[[*?(]/g, '[$&]')),
+  testRunner: 'vitest',
+  coverageAnalysis: 'perTest',
+  allowEmpty: true,
+  disableTypeChecks: false,
+  dryRunTimeoutMinutes: 60,
+  ignorePatterns: ['target', 'dist'],
+  ignorers: ['vue-macros'],
+  jsonReporter: { fileName: 'target/stryker/mutation.json' },
+  plugins: ['@stryker-mutator/vitest-runner', './target/stryker/vue-macros.mjs'],
+  reporters: ['json', 'progress-append-only'],
+  tempDirName: 'target/stryker/tmp',
+  vitest: { configFile: '../../vitest.config.mjs', related: process.env.STRYKER_RELATED !== 'false' },
+}

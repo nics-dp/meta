@@ -484,6 +484,9 @@ class AtomWaiverTest(unittest.TestCase):
             "a.go": "package a\n\nvar x = /* don't */ n + 1 //mutate:equivalent \"+ -> -\" reason\n",
             "b.go": 'package a\n\nvar x = n + 1 //nolint:mnd //mutate:equivalent "+ -> -" reason\n',
             "a.ts": "const x = /[\"']/.test(s) ? n + 1 : 0 //mutate:equivalent \"+ -> -\" reason\n",
+            # Only a .vue file's script holds comments, at the file's own line numbers.
+            "a.vue": '<template><p>//mutate:equivalent "x"</p></template>\n\n<script setup lang="ts">\n'
+                     'const x = n + 1 //mutate:equivalent "+ -> -" reason\n</script>',
         }
         for name, source in cases.items():
             with self.subTest(name=name):

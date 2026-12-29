@@ -31,8 +31,9 @@ and the polyrepo map before judging blast radius).
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
   `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
-  atoms, `gremlins-sites.py`, which turns gremlins' report into the site log
-  that pass reads, and `memory-cap`, a per-run memory cap no atom uses now.
+  atoms, `gremlins-sites.py` and `mutmut-sites.py`, which turn a tool's report
+  into the site log that pass reads, and `stryker/`, the packages and
+  configuration `node:mutate` runs StrykerJS with.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
@@ -168,8 +169,7 @@ before changing any of these; the mechanism is in the code, the history in
   `go:dead-code` atom header. → the module docstring of
   `.github/scripts/lib-dead-code.py`; regression suite
   `python3 .github/tests/test_lib_dead_code.py`.
-- `go:crap`, `py:crap` / `py:mutate` and `node:crap` /
-  `node:mutate` run crapper and mutator through `uvx` from the default branch of
+- `go:crap`, `py:crap` and `node:crap` run crapper through `uvx` from the default branch of
   each project (`lib/quality-tools`; neither publishes releases, so nothing is
   pinned). Each reads coverage
   its own atom writes from the language's test run: Go from go:test's run with
@@ -245,6 +245,18 @@ before changing any of these; the mechanism is in the code, the history in
   the scan because their logs show source: this repository is public.
   → the header comment of `quality-report.yml`; regression suite
   `python3 .github/tests/test_quality_report.py`.
+- `node:mutate` runs StrykerJS, not mutator, and is the one quality atom that
+  reads `.vue` files (their `<script>` blocks). Stryker is installed per run in
+  the consumer's `target/stryker`, never as its dependency, so the vitest
+  runner's `vitest` import resolves to the consumer's own copy: do not add a
+  vitest there. Three things in `lib/stryker` keep a run from failing or lying:
+  `vue-macros.mjs` leaves Vue's compiler macros alone, `original-source.mjs`
+  gives a test that reads a source file as text the uninstrumented one, and
+  `site-log.mjs` counts a mutant whose test run errored as neither killed nor
+  survived but lists it as UNREADABLE, which fails the atom. The atom does not
+  declare Node under `#MISE tools=`: mise would run the tests on that version
+  instead of the one the project pins. → the header comment of `.mise/tasks/node/mutate`; regression suite
+  `python3 .github/tests/test_node_mutate.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file

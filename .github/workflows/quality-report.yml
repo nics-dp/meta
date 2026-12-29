@@ -117,7 +117,7 @@ jobs:
                       if m[2] == "2":
                           problems.append(f"{check}：`{m[1]}` 基準測試失敗，mutant 沒有執行")
                       elif m[2] not in ("0", "3"):
-                          problems.append(f"{check}：`{m[1]}` 的 mutator 以 exit {m[2]} 結束")
+                          problems.append(f"{check}：`{m[1]}` 的 mutation 測試以 exit {m[2]} 結束")
                   elif m := re.match(r"SURVIVED\s+(.+?):(\d+)\s+(.+)$", line):
                       survivors.setdefault(m[1], []).append(f"`:{m[2]}` `{m[3]}`")
                       c["survived"] += 1
