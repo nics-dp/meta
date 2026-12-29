@@ -162,7 +162,7 @@
     },
     {
       "customType": "regex",
-      "description": "Update the Node that node:mutate uses in a project without its own",
+      "description": "Update the Node that node:mutate uses in a project without its own, or with one too old for StrykerJS",
       "managerFilePatterns": [
         "/^\\.mise/tasks/node/mutate$/"
       ],
