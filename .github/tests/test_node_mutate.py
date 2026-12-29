@@ -135,9 +135,10 @@ class SiteLogTest(unittest.TestCase):
         waived = name('if (x) { // mutate:equivalent "{ … } -> {}" the block only logs\n  g()\n}\n')
         self.assertEqual(waived, bare)
         self.assertRegex(bare, r"^\{ … \} -> \{\} #[0-9a-f]{6}$")
-        # The block's own code moves the mark, a comment in it does not.
         self.assertNotEqual(name("if (x) {\n  h()\n}\n"), bare)
-        self.assertEqual(name("if (x) {\n  g() // note\n}\n"), bare)
+        # What looks like a comment in a regular expression hides no code from the mark.
+        for regex in ("/[/*]/", "/[//]x/"):
+            self.assertNotEqual(name(f"if (x) {{\n  {regex}.test(g())\n}}\n"), name(f"if (x) {{\n  {regex}.test(h())\n}}\n"))
 
     def test_quotes_are_part_of_the_mark(self):
         def name(source, end):

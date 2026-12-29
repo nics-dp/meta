@@ -31,28 +31,10 @@ function rangeText({ start, end }) {
   ].join('\n')
 }
 
-/** The code without its comments: a `mutate:equivalent` waiver on the line must not be part of the name it quotes. */
-function withoutComments(text) {
-  let out = ''
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i]
-    if (char === '"' || char === "'" || char === '`') {
-      let end = i + 1
-      while (end < text.length && text[end] !== char) end += text[end] === '\\' ? 2 : 1
-      out += text.slice(i, end + 1)
-      i = end
-    } else if (char === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1
-      i -= 1
-    } else if (char === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2)
-      i = end < 0 ? text.length : end + 1
-    } else out += char
-  }
-  return out.replace(/[ \t]+$/gm, '')
-}
+/** The code without its `mutate:equivalent` waivers: the name one quotes must not depend on the waiver. */
+const withoutWaivers = (text) => text.replace(/[ \t]*\/\/[ \t]*mutate:equivalent.*$/gm, '')
 
-const code = (location) => withoutComments(rangeText(location))
+const code = (location) => withoutWaivers(rangeText(location))
 
 function originalText(location) {
   const rows = code(location).split('\n')
@@ -81,8 +63,8 @@ function change({ location, replacement }) {
 // A waiver names a mutation by its text. Where that text leaves out something
 // of the code (it spans lines, is cut, has its whitespace squeezed or its
 // quotes changed), or another mutation on the line prints alike, the name
-// carries a mark made from the code without its comments, so a waiver follows
-// its own mutation when the code or the line changes.
+// carries a mark made from the code, so a waiver follows its own mutation and
+// goes stale when the code it judged changes.
 const squeeze = (text) => text.replace(/\s+/g, ' ').trim()
 const cut = (text) => squeeze(text).length > LIMIT || squeeze(text) !== text
 const sites = mutants.map((mutant) => {
