@@ -123,6 +123,19 @@ class QualityReportTests(unittest.TestCase):
         self.assertIn("- `my dir/a b.go`（1）：`:2` `!= -> ==`", body)
         self.assertIn("存活 1、killed 7、沒有測試走到 2", body)
 
+    def test_survivors_over_the_issue_limit_keep_every_file(self):
+        lines = [f"SURVIVED {name}.py:{n} 'some longer text' -> 'XXsome longer textXX'"
+                 for name, count in (("big", 1200), ("mid", 300), ("small", 2)) for n in range(count)]
+        self.upload("Py Mutation", mutation(*lines))
+        findings, body = self.build(("Py Mutation", "failure"))
+        self.assertEqual(findings, 1502)
+        self.assertLessEqual(len(body), 60001)
+        self.assertIn("- `big.py`（1200）\n", body)
+        self.assertIn("- `mid.py`（300）：`:0` ", body)
+        self.assertIn("- `small.py`（2）：`:0` ", body)
+        self.assertIn("只有數量的檔案放不進 issue", body)
+        self.assertNotIn("內容超過 issue 長度上限", body)
+
     def test_names_with_a_slash_or_non_ascii_keep_their_own_report(self):
         self.upload("後端 / Mutation 0/2", mutation("SURVIVED a.go:1 0 -> 1"))
         self.upload("前端 / Mutation 0/2", mutation("SURVIVED b.ts:1 0 -> 1"))

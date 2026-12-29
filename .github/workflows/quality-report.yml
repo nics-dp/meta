@@ -209,11 +209,26 @@ jobs:
           if crap:
               details += ["", "## CRAP 超過門檻的函式", "", "| CRAP | 函式 | 位置 | CC | 覆蓋率 | 檢查 |", "|---|---|---|---|---|---|"]
               details += [f"| {s:g} | `{f}` | `{ns}` | {cc} | {cov} | {check} |" for s, f, ns, cc, cov, check in sorted(crap, reverse=True)]
-          if survivors:
-              details += ["", "## 存活的 mutant", ""]
-              details += [f"- `{f}`（{len(m)}）：{'、'.join(m)}" for f, m in sorted(survivors.items(), key=lambda i: (-len(i[1]), i[0]))]
+          skipped_section = []
           if skipped:
-              details += ["", "## 跳過的檔案", "", "沒有跑 mutation testing，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
+              skipped_section = ["", "## 跳過的檔案", "", "沒有跑 mutation testing，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
+          if survivors:
+              files = sorted(survivors.items(), key=lambda i: (-len(i[1]), i[0]))
+              counts = [f"- `{f}`（{len(m)}）" for f, m in files]
+              note = f"只有數量的檔案放不進 issue，mutant 見 [run]({run_url}) 各 job 的 summary。"
+              # Every file keeps at least its count; the mutants fill the room that leaves.
+              room = BODY_LIMIT - sum(len(line) + 1 for line in [*body, *details, *skipped_section, *counts, "", "## 存活的 mutant", "", note, ""])
+              listed, cut = [], False
+              for count, (_, m) in zip(counts, files):
+                  mutants = f"：{'、'.join(m)}"
+                  fits = len(mutants) <= room
+                  if fits:
+                      room -= len(mutants)
+                  else:
+                      cut = True
+                  listed.append(count + mutants if fits else count)
+              details += ["", "## 存活的 mutant", "", *([note, ""] if cut else []), *listed]
+          details += skipped_section
           size = sum(len(line) + 1 for line in body)
           for i, line in enumerate(details):
               size += len(line) + 1
