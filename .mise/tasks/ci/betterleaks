@@ -116,11 +116,11 @@ regexTarget = "secret"
 regexes = [ '''\s''' ]
 
 [[allowlists]]
-description = "dcf-cloud-env chart values: the names of Secret Manager entries, listed one by one because a pattern would also match a real password written there. condition=AND: only inside charts/values/<env>/*.yaml"
+description = "dcf-cloud-env chart values: the names of Secret Manager entries, listed one by one because a pattern would also match a real password written there. Matched as a whole line: the rule captures an unquoted value only up to a semicolon, so the captured name alone could be the start of a password. condition=AND: only inside charts/values/<env>/*.yaml"
 condition = "AND"
 paths = [ '''(^|/)charts/values/(dev|stg|prd)/[^/]+\.yaml$''' ]
-regexTarget = "secret"
-regexes = [ '''^(dev|stg|prd)-(pg-(app|postgres)|lldap-(admin|db))-password$''' ]
+regexTarget = "line"
+regexes = [ '''^\s*(appPassword|postgresPassword|adminPassword|dbPassword):\s(dev|stg|prd)-(pg-(app|postgres)|lldap-(admin|db))-password\s*$''' ]
 
 [[allowlists]]
 description = "dcf-cloud-env: psql :'variable' in ALTER ROLE ... PASSWORD. Matched together with its psql quoting instead of as an org-wide literal"
@@ -131,8 +131,8 @@ regexes = [ '''^PASSWORD\s:'(app|db)_password';$''' ]
 description = "dcf-cloud-env: the command that generates the dev admin password, not its output. condition=AND: only in the script that runs it; in a YAML value the same text would be the password itself"
 condition = "AND"
 paths = [ '''(^|/)scripts/seed-dev-secrets\.sh$''' ]
-regexTarget = "secret"
-regexes = [ '''^Aa1\$\(openssl rand -hex 16\)$''' ]
+regexTarget = "line"
+regexes = [ '''^\s*DCF_USER_ADMIN_PASSWORD:\s"Aa1\$\(openssl rand -hex 16\)"\s*$''' ]
 
 [[allowlists]]
 description = "Test fixture placeholders outside the test path rules: Python suites under scripts/tests (dcf-local-env) and a Go testutil helper (dcf-access). Anchored value filters, org-wide like the dev-stack defaults above"
