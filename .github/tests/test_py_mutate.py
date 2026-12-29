@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ATOM = ROOT / ".mise/tasks/py/mutate"
+SETTINGS = ROOT / ".mise/tasks/lib/mutmut-settings.py"
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 
 # The atom's three uses of PY_RUNNER: python, coverage, and
@@ -339,7 +340,7 @@ class PyMutateTest(unittest.TestCase):
 
     def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
         before = (
-            '  [tool . "mutmut"]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+            '[tool.mutmut]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
         )
         (self.repo / "pyproject.toml").write_text(before)
         plugins = self.tmp / "plugins"
@@ -370,6 +371,34 @@ class PyMutateTest(unittest.TestCase):
         self.assertFalse((self.repo / "mutants").exists())
         self.mutated_code_runs_without_mutmut(call["path"])
         self.mutate(self.ADD, expect=2, env={"QUALITY_MUTATE_MAX_WORKERS": "0"})
+
+    def test_settings_of_the_project_in_any_spelling(self):
+        rest = '[project]\nname = "x \\u007f \\"é\\""\nn = [1.5, -2, inf, true, 1979-05-27T07:32:00Z]\n[[tool.a.b]]\n"c d" = {e = "\\t"}\n'
+        table = 'do_not_mutate = ["pkg/*"]\ntype_check_command = ["ty"]\ndisable_mutation_types = ["string"]\n'
+        inline = "{" + ", ".join(table.splitlines()) + "}"
+        dotted = "".join(f"mutmut.{row}\n" for row in table.splitlines())
+        for own in (
+            f"[tool.mutmut]\n{table}{rest}",
+            f'  [ tool . "mutmut" ]\n{table}{rest}',
+            f"[tool]\nmutmut = {inline}\n{rest}",
+            f"[tool]\n{dotted}{rest}",
+            rest,
+        ):
+            with self.subTest(own=own):
+                path = self.tmp / "pyproject.toml"
+                path.write_text(own, encoding="utf-8")
+                run = subprocess.run(
+                    [sys.executable, str(SETTINGS), str(path), "tests", "a.py"], capture_output=True, text=True, check=True
+                )
+                before, after = tomllib.loads(own), tomllib.loads(path.read_text(encoding="utf-8"))
+                had, got = before["tool"].pop("mutmut", {}), after["tool"].pop("mutmut")
+                self.assertEqual(after, before)
+                self.assertEqual(got["only_mutate"], ["a.py"])
+                self.assertEqual(got.get("disable_mutation_types"), had.get("disable_mutation_types"))
+                # Either would leave mutants the atom cannot tell from a crash.
+                self.assertNotIn("do_not_mutate", got)
+                self.assertNotIn("type_check_command", got)
+                self.assertEqual("setting do_not_mutate" in run.stderr, bool(had))
 
     def mutated_code_runs_without_mutmut(self, path):
         """What a test that runs the project in its own environment needs."""
