@@ -149,6 +149,13 @@ class GoMutateTest(unittest.TestCase):
         self.assertEqual(self.mutated(call, ["backend/internal/a.go", "backend/internal/a(1)+b.go", "backend/test/helper/h.go"]),
                          ["backend/internal/a.go", "backend/internal/a(1)+b.go"])
 
+    def test_a_project_directory_with_characters_sed_reads(self):
+        files = ["a&b|c/kept.go", "a&b|c/other.go"]
+        for f in files:
+            self.write(f)
+        self.run_atom("a&b|c", usage_all="", usage_files="kept.go")
+        self.assertEqual(self.mutated(self.calls()[0], files), files[:1])
+
     def test_named_files_in_any_spelling_leave_the_others_out(self):
         files = ["backend/internal/a.go", "backend/internal/b.go"]
         for f in files:

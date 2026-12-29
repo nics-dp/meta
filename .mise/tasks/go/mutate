@@ -163,7 +163,8 @@ mutate_module() {
   done < <(cd "$dir" && LC_ALL=C comm -13 \
     <(printf '%s\n' "${@#"$dir"/}" | LC_ALL=C sort -u) \
     <(git -c core.quotePath=false ls-files -co -- '*.go' ':(exclude)*_test.go' ':(exclude,glob)**/vendor/**' | LC_ALL=C sort -u) \
-    | sed -e "s|^|$path|" -e 's/[][\\.*^$+?(){}|]/\\&/g' -e 's/.*/^&$/')
+    | while IFS= read -r f; do printf '%s\n' "$path$f"; done \
+    | sed -e 's/[][\\.*^$+?(){}|]/\\&/g' -e 's/.*/^&$/')
 
   echo "==> $name: $# file(s)"
   mutate_gremlins "$root" "$mod" "${run[@]}" ${limits[@]+"${limits[@]}"} \
