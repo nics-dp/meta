@@ -333,14 +333,21 @@ class RealRunTest(ProjectTest):
         self.assertIn("== src/lone.ts (exit 0)\nTotal 0 0 5", report)
 
     def test_vue_component(self):
-        self.project(**{"Box.vue": VUE, "Box.test.ts": TEST})
-        code, out, report = self.run_atom("src/Box.vue", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.project(**{
+            "Box.vue": VUE, "Box.test.ts": TEST,
+            "alias.ts": "import { ref as defineModel } from 'vue'\nexport const two = defineModel(1 + 1)\n",
+            "alias.test.ts": "import { expect, test } from 'vitest'\nimport { two } from './alias'\n"
+                             "test('two', () => expect(two.value).toBe(2))\n",
+        })
+        code, out, report = self.run_atom("src/Box.vue src/alias.ts", QUALITY_MUTATE_MAX_WORKERS="2")
         self.assertIn("== src/Box.vue (exit 0)", report, out)
         self.assertEqual(code, 0, out)
         self.assertIn("KILLED    src/Box.vue:9 + -> -", out)
         self.assertIn("WAIVED    src/Box.vue:10 > -> >=  # LIMIT is 3", report)
         # Lines 3 to 8 are compiler macros.
         self.assertNotRegex(out, r"src/Box\.vue:[3-8] ")
+        # Another Vue function under a macro's name is not one.
+        self.assertIn("KILLED    src/alias.ts:2 + -> -", out)
 
 
 if __name__ == "__main__":

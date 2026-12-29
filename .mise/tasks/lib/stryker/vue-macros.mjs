@@ -15,11 +15,14 @@ const MACROS = new Set([
 ])
 const REASON = 'Vue compiler macro'
 
-// A function that shares a macro's name is declared, or imported from elsewhere.
+// A function that shares a macro's name is declared, or imported from elsewhere
+// or under another name.
 function isMacro(node, scope) {
   if (node?.type !== 'CallExpression' || !MACROS.has(node.callee.name)) return false
   const binding = scope.getBinding(node.callee.name)
-  return !binding || binding.path.parent.source?.value === 'vue'
+  if (!binding) return true
+  const { imported } = binding.path.node
+  return binding.path.parent.source?.value === 'vue' && (imported?.name ?? imported?.value) === node.callee.name
 }
 
 export const strykerPlugins = [
