@@ -430,6 +430,17 @@ class PyMutateTest(unittest.TestCase):
         self.mutated_code_runs_without_mutmut(call["path"])
         self.mutate(self.ADD, expect=2, env={"QUALITY_MUTATE_MAX_WORKERS": "0"})
 
+    def test_a_linked_pyproject_is_not_written_to(self):
+        before = '[project]\nname = "linked"\n'
+        shared = self.tmp / "shared.toml"
+        shared.write_text(before)
+        for target in (shared, Path("../shared.toml")):
+            with self.subTest(target=target):
+                (self.repo / "pyproject.toml").unlink()
+                (self.repo / "pyproject.toml").symlink_to(target)
+                self.mutate(self.ADD, [("add", self.ADD, [("a + b", "a - b", 1)])], expect=0)
+                self.assertEqual(shared.read_text(), before)
+
     def test_settings_of_the_project_in_any_spelling(self):
         rest = '[project]\nname = "x \\u007f \\"é\\""\nn = [1.5, -2, inf, true, 1979-05-27T07:32:00Z]\n[[tool.a.b]]\n"c d" = {e = "\\t"}\n'
         table = 'do_not_mutate = ["pkg/*"]\ntype_check_command = ["ty"]\ndisable_mutation_types = ["string"]\n'

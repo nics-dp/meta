@@ -114,6 +114,9 @@ mkdir "$work/project" "$work/logs"
 git -c core.quotePath=false ls-files -coz --exclude-standard \
   | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done \
   | tar --null -T - -cf - | tar -xf - -C "$work/project"
+# A link would lead the settings back to the project's own file, or nowhere.
+rm -f -- "$work/project/pyproject.toml"
+cp pyproject.toml "$work/project/pyproject.toml"
 # mutmut writes its imports even into a file without a function, and a test may
 # compare the text of such a file.
 functions=()
