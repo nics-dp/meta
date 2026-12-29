@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ATOM = ROOT / ".mise/tasks/py/mutate"
 SETTINGS = ROOT / ".mise/tasks/lib/mutmut-settings.py"
+ABSENT = ROOT / ".mise/tasks/lib/mutmut-absent"
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 
 # The atom's three uses of PY_RUNNER: python, coverage, and
@@ -429,6 +430,90 @@ class PyMutateTest(unittest.TestCase):
         self.assertFalse((self.repo / "mutants").exists())
         self.mutated_code_runs_without_mutmut(call["path"])
         self.mutate(self.ADD, expect=2, env={"QUALITY_MUTATE_MAX_WORKERS": "0"})
+
+    def test_a_linked_pyproject_is_not_written_to(self):
+        before = '[project]\nname = "linked"\n'
+        shared = self.tmp / "shared.toml"
+        shared.write_text(before)
+        for target in (shared, Path("../shared.toml")):
+            with self.subTest(target=target):
+                (self.repo / "pyproject.toml").unlink()
+                (self.repo / "pyproject.toml").symlink_to(target)
+                self.mutate(self.ADD, [("add", self.ADD, [("a + b", "a - b", 1)])], expect=0)
+                self.assertEqual(shared.read_text(), before)
+
+    def test_mutated_code_without_mutmut_keeps_its_kind(self):
+        """In a module with a mutant under test every function is wrapped."""
+        code = """
+import asyncio, inspect
+from mutmut.mutation.trampoline import wrap_in_trampoline, get_class_attribute
+
+class Strict(type):
+    def __getattribute__(cls, name):
+        if "__mutmut_" in name:
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+mutants = {}
+
+class Box(metaclass=Strict):
+    @classmethod
+    @wrap_in_trampoline(mutants, is_classmethod=True)
+    def two(cls): return 2
+    @classmethod
+    def two__mutmut_1(cls): return 3
+
+mutants["two__mutmut_1"] = get_class_attribute(Box, "two__mutmut_1")
+
+@wrap_in_trampoline({})
+def plain(): return 1
+
+@wrap_in_trampoline({})
+def generator():
+    got = yield 1
+    return got
+
+@wrap_in_trampoline({})
+async def coroutine(): return 5
+
+closed = []
+
+@wrap_in_trampoline({})
+async def stream():
+    try:
+        got = yield 1
+        try:
+            yield got
+        except KeyError:
+            yield "caught"
+    finally:
+        closed.append(True)
+
+def delegate(): print((yield from generator()))
+
+async def use():
+    s = stream()
+    seen = [await s.asend(None), await s.asend(7), await s.athrow(KeyError())]
+    await s.aclose()
+    return [await coroutine(), *seen, closed[:], [x async for x in stream()]]
+
+print(Box.two(), plain())
+print([[kind(f) for kind in (inspect.isgeneratorfunction, inspect.iscoroutinefunction, inspect.isasyncgenfunction)].index(True)
+       for f in (generator, coroutine, stream)])
+d = delegate()
+next(d)
+try: d.send(6)
+except StopIteration: pass
+print(asyncio.run(use()))
+"""
+        run = subprocess.run(
+            [sys.executable, "-B", "-c", code],
+            env={**os.environ, "PYTHONPATH": str(ABSENT), "MUTANT_UNDER_TEST": "__main__.two__mutmut_1"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(run.stderr, "")
+        self.assertEqual(run.stdout.splitlines(), ["3 1", "[0, 1, 2]", "6", "[5, 1, 7, 'caught', [True], [1, None]]"])
 
     def test_settings_of_the_project_in_any_spelling(self):
         rest = '[project]\nname = "x \\u007f \\"é\\""\nn = [1.5, -2, inf, true, 1979-05-27T07:32:00Z]\n[[tool.a.b]]\n"c d" = {e = "\\t"}\n'
