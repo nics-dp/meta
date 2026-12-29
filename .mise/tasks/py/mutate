@@ -118,10 +118,12 @@ git -c core.quotePath=false ls-files -coz --exclude-standard \
 rm -f -- "$work/project/pyproject.toml"
 cp pyproject.toml "$work/project/pyproject.toml"
 # mutmut writes its imports even into a file without a function, and a test may
-# compare the text of such a file.
+# compare the text of such a file. One that is not UTF-8 would end its whole run.
 functions=()
 for f in "${files[@]}"; do
-  if grep -qE '(^|[[:space:]])def[[:space:]]' "$f"; then functions+=("$f"); fi
+  if LC_ALL=C grep -qE '(^|[^[:alnum:]_])def[[:space:]]' "$f" && iconv -f UTF-8 -t UTF-8 "$f" > /dev/null 2>&1; then
+    functions+=("$f")
+  fi
 done
 "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-settings.py" "$work/project/pyproject.toml" "$PY_TEST_PATHS" \
   ${functions[@]+"${functions[@]}"}
