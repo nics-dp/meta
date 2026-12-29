@@ -55,25 +55,32 @@ PY_RUNNER = """#!/usr/bin/env bash
 case "$1" in
   python) shift; exec "$STUB_PYTHON" "$@" ;;
   coverage) [ "$2" != lcov ] || : > "${!#}" ;;
-  --with) exec "$STUB_PYTHON" -c "$STUB_MUTMUT" "${!#}" ;;
+  --with) shift 6; exec "$STUB_PYTHON" -c "$STUB_MUTMUT" "$@" ;;
 esac
 """
-# In place of mutmut: records each file it is asked to mutate and leaves one
-# mutant of it, killed unless the case wants it to survive.
+# In place of mutmut: makes one mutant of each file, stops when none of them is
+# asked for by name, and records the files whose mutant it tests, killed unless
+# the case wants it to survive.
 MUTMUT = """import json, os, sys, tomllib
 from pathlib import Path
 project = Path(sys.argv[1])
 settings = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]
+mutant = lambda name: name.removesuffix(".py").replace("/", ".") + ".x_f__mutmut_1"
+asked = sys.argv[2:]
+tested = [n for n in settings["only_mutate"] if not asked or mutant(n) in asked]
 for name in settings["only_mutate"]:
-    with open(os.environ["STUB_UVX_LOG"], "a") as f:
-        f.write(f"mutmut\\x1f{name}\\n")
+    if name in tested:
+        with open(os.environ["STUB_UVX_LOG"], "a") as f:
+            f.write(f"mutmut\\x1f{name}\\n")
     at = project / settings["mutants_dir"] / name
     at.parent.mkdir(parents=True, exist_ok=True)
     at.write_text("def x_f__mutmut_orig():\\n    return 1\\ndef x_f__mutmut_1():\\n    return 2\\n")
     Path(f"{at}.spans").write_text(json.dumps({"spans": {"x_f__mutmut_orig": [1, 2], "x_f__mutmut_1": [3, 4]}}))
-    status = 0 if name == os.environ.get("STUB_SURVIVE") else 1
+    status = None if name not in tested else 0 if name == os.environ.get("STUB_SURVIVE") else 1
     Path(f"{at}.meta").write_text(json.dumps(
-        {"exit_code_by_key": {"m.x_f__mutmut_1": status}, "source_span_by_key": {"m.x_f__mutmut_1": [2, 11, 2, 12]}}))
+        {"exit_code_by_key": {mutant(name): status}, "source_span_by_key": {mutant(name): [2, 11, 2, 12]}}))
+if not tested:
+    sys.exit("Filtered for specific mutants, but nothing matches")
 """
 BUNX = """#!/usr/bin/env bash
 for a in "$@"; do
@@ -299,7 +306,7 @@ class AtomShardTest(unittest.TestCase):
 
     def test_py_mutate_survivor_fails_only_its_shard(self):
         files = self.py_project()
-        # sorted: a b c d; 0/2 takes a and c, 1/2 takes b and d.
+        # One mutant each, in the order a b c d: 0/2 takes a and c, 1/2 b and d.
         r0 = self.run_atom("py/mutate", expect=1, usage_files=" ".join(files),
                            usage_shard="0/2", STUB_SURVIVE="pkg/c.py")
         self.assertIn("surviving mutants", r0.stderr)
@@ -313,16 +320,13 @@ class AtomShardTest(unittest.TestCase):
         self.run_atom("py/crap", usage_all="true", usage_shard="1/2")
         self.assertEqual(self.scored(), ["pkg/b.py", "pkg/d.py"])
 
-    def test_py_empty_shards_pass_without_tests(self):
+    def test_py_crap_empty_shard_passes_without_tests(self):
         self.write("pkg/a.py", "def f():\n    return 1\n")
         self.track()
-        for atom, extra, word in [("py/mutate", {"usage_files": "pkg/a.py"}, "mutate"),
-                                  ("py/crap", {"usage_all": "true"}, "score")]:
-            with self.subTest(atom=atom):
-                r = self.run_atom(atom, usage_shard="1/2", **extra)
-                self.assertIn(f"shard 1/2 has no Python source file to {word}", r.stdout)
-                self.assertEqual(self.calls(), [])
-                self.assertFalse((self.repo / "target/coverage/python").exists())
+        r = self.run_atom("py/crap", usage_all="true", usage_shard="1/2")
+        self.assertIn("shard 1/2 has no Python source file to score", r.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.repo / "target/coverage/python").exists())
 
     # --- TypeScript ---------------------------------------------------------
 

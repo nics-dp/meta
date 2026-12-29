@@ -38,12 +38,19 @@ with open(os.environ["STUB_CALLS"], "a") as f:
     f.write(json.dumps({"settings": settings, "args": sys.argv[2:], "files": files, "omp": os.environ.get("OMP_NUM_THREADS"), "path": os.environ["PYTHONPATH"]}))
 answer = json.loads(os.environ["STUB_ANSWER"])
 print("spinner\\r\\n" + answer.get("says", ""))
+asked = [a for a in sys.argv[2:] if not a.startswith("--") and not a.isdigit()]
+found = 0
 for name, left in answer.get("mutants", {}).items():
     at = project / settings["mutants_dir"] / name
     at.parent.mkdir(parents=True, exist_ok=True)
     at.write_text(left["code"])
     Path(f"{at}.spans").write_text(json.dumps({"version": 1, "spans": left["spans"]}))
-    Path(f"{at}.meta").write_text(json.dumps(left["meta"]))
+    codes = left["meta"]["exit_code_by_key"]
+    tested = {k: v if not asked or k in asked else None for k, v in codes.items()}
+    found += len([k for k in codes if k in asked])
+    Path(f"{at}.meta").write_text(json.dumps(left["meta"] | {"exit_code_by_key": tested}))
+if asked and not found and not answer.get("exit"):
+    sys.exit("AssertionError: Filtered for specific mutants, but nothing matches")
 sys.exit(answer.get("exit", 0))
 """
 UVX = """#!/usr/bin/env bash
@@ -263,6 +270,72 @@ class PyMutateTest(unittest.TestCase):
                 source = body % named
                 report = self.mutate(source, [("f", source, [('x or ""', 'x or "XXXX"', 0)])], expect=expect)
                 self.assertTrue(any(r.startswith(word) for r in report), report)
+
+    def shards(self, n, source, functions, expect):
+        """Per shard: the names it handed to mutmut and its report."""
+        out = []
+        for k in range(n):
+            report = self.mutate(source, functions, expect=expect[k], env={"usage_shard": f"{k}/{n}"})
+            out.append((json.loads((self.tmp / "calls").read_text().split("\n", 1)[1])["args"], report))
+        return out
+
+    TWO = "def add(a, b):\n    return a + b + 1\n\n\ndef cut(a, b):\n    return a - b - 2\n"
+
+    def test_shards_split_the_mutants_of_one_file(self):
+        add, cut = self.TWO.split("\n\n\n")
+        functions = [
+            ("add", add + "\n", [("a + b", "a * b", 1), ("b + 1", "b - 1", 0), ("+ 1", "+ 2", 1), ("return", "yield", 0)]),
+            ("cut", cut, [("a - b", "a * b", 33), ("b - 2", "b + 2", 33), ("- 2", "- 3", 33)]),
+        ]
+        numbers = lambda report: [[int(x) for x in r.split()[1:5]] for r in report if r.startswith("Total ")]
+        survivors = lambda report: [r for r in report if r.startswith("SURVIVED")]
+        whole = self.mutate(self.TWO, functions)
+        shards = self.shards(3, self.TWO, functions, expect=[1, 1, 0])
+        names = [set(args) for args, _ in shards]
+        self.assertEqual([len(n) for n in names], [3, 2, 2])
+        self.assertEqual(sorted(name for n in names for name in n), sorted(set().union(*names)))
+        self.assertEqual(len(set().union(*names)), 7)
+        # The mutants no test calls are the last three, one in each shard.
+        self.assertEqual([sum(n[2] for n in numbers(report)) for _, report in shards], [1, 1, 1])
+        self.assertEqual([sum(column) for column in zip(*(numbers(r)[0] for _, r in shards))], numbers(whole)[0])
+        self.assertEqual(sorted(s for _, r in shards for s in survivors(r)), sorted(survivors(whole)))
+
+    def test_a_waiver_holds_in_every_shard(self):
+        for waiver, codes, expect in [
+            # Named once for two sites: it waives the one that survived, so one
+            # shard has to have both.
+            ('"+ -> -"', (1, 0, 1), [0, 0]),
+            ('"+ -> -"', (0, 0, 1), [1, 0]),
+            ('"1 -> 2"', (1, 1, 0), [0, 0]),
+            # Its mutant has no test; only the shard that has it can tell.
+            ('"1 -> 2"', (1, 1, 33), [0, 1]),
+            ('"+ -> *"', (1, 1, 1), [1, 1]),
+        ]:
+            with self.subTest(waiver=waiver, codes=codes):
+                source = f"def add(a, b):\n    return a + b + 1  #mutate:equivalent {waiver} the caller drops it\n"
+                plus, second, one = codes
+                functions = [("add", source, [("a + b", "a - b", plus), ("b + 1", "b - 1", second), ("+ 1", "+ 2", one)])]
+                shards = self.shards(2, source, functions, expect=expect)
+                self.assertEqual([len(args) for args, _ in shards], [2, 1])
+
+    def test_a_shard_without_a_mutant_tests_none(self):
+        functions = [("add", self.ADD, [("a + b", "a - b", 1)])]
+        _, (args, report) = self.shards(2, self.ADD, functions, expect=[0, 0])
+        self.assertEqual(args, ["no such mutant"])
+        self.assertIn("shard 1/2 keeps 0 of 1 mutant(s)", self.out)
+        self.assertEqual(report, ["### Mutation testing (shard 1/2)"])
+        # It must not pass when mutmut never got as far as testing any.
+        report = self.mutate(self.ADD, functions, says="Traceback", exit=9, env={"usage_shard": "1/2"})
+        self.assertIn("UNREADABLE mutmut exited 9 before it tested a mutant", report)
+
+    def test_a_failing_baseline_fails_every_shard(self):
+        functions = [("add", self.ADD, [("a + b", "a - b", 1)])]
+        for shard in ("0/2", "1/2"):
+            with self.subTest(shard=shard):
+                report = self.mutate(
+                    self.ADD, functions, says="failed to collect stats. runner returned 1", exit=1, env={"usage_shard": shard}
+                )
+                self.assertEqual(report[1:], ["== tests (exit 2)"])
 
     def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
         before = (

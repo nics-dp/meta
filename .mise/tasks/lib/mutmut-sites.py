@@ -3,6 +3,8 @@
 mutants directory, in the form quality_mutate_judge and mutate-waive.py read.
 
     mutmut-sites.py <project> <mutants> <lcov> <logs> <exit> <file>...
+    mutmut-sites.py --shard <k/n> <project> <mutants> <file>...
+    mutmut-sites.py --mine <names> <project> <mutants> <lcov> <logs> <exit> <file>...
 
 Run from anywhere; every <file> is named from <project>, and its log is
 <logs>/<file>.log. <exit> is mutmut's own exit status, or `untested` when it
@@ -18,11 +20,22 @@ so a double quote is written as a single one. The log ends with a Total line.
     SURVIVED   the tests that call the function passed, and <lcov> does not say
                the line is never run
     UNCOVERED  no test runs the line
+    ELSEWHERE  the mutant is another shard's. Only for a file that holds a
+               waiver, which would read as stale in every shard but one without
+               it; no Total counts it
     ERRORED    no verdict: the test run crashed or never ran, or mutmut knows no
                test for a line <lcov> says the tests run. It matches a call by
                module name, so a file loaded under another name ends up here
 
 <logs>/unjudged gets one line per file and cause of its ERRORED mutants.
+
+--shard writes no log. It prints the names mutmut has for the mutants of shard
+k of n, for `mutmut run` and, as the lines of <names>, for --mine. The mutants
+of all files, sorted, are dealt out in turn, so every shard gets its part of
+each function and with it of the time its tests take, and the shards add up to
+the whole. Mutants a waiver cannot tell apart, because they make the same change
+on the same line, are dealt out as one: which of them it waives depends on which
+survived.
 """
 import ast
 import json
@@ -107,7 +120,7 @@ def statement_starts(source):
 
 
 def sites(source, mutated, spans, meta):
-    """(line, description, exit code) of each mutant of one file."""
+    """(line, description, exit code, name) of each mutant of one file."""
     # Not splitlines: it also breaks at a U+2028 inside a string literal.
     lines = mutated.split("\n")
 
@@ -129,7 +142,7 @@ def sites(source, mutated, spans, meta):
         at = line_offsets[row - 1] + column
         body = source.rfind(name + original, 0, at + len(name + original))
         line = source.count("\n", 0, body + len(name) + offset) + 1 if body >= 0 else row
-        yield line, description, code
+        yield line, description, code, key
 
 
 def why(code, status):
@@ -142,29 +155,61 @@ def why(code, status):
     return f"the test run ended with status {code}"
 
 
+def read_sites(project, mutants, file, status=None):
+    """(source, its sites, None), or (source, [], why mutmut made none)."""
+    source = (project / file).read_text(encoding="utf-8")
+    if not any(isinstance(node, FUNCTION) for node in ast.walk(ast.parse(source))):
+        return source, [], None
+    meta = mutants / f"{file}.meta"
+    if not meta.is_file():
+        return source, [], f"mutmut made no mutants, it exited {status}"
+    mutated = (mutants / file).read_text(encoding="utf-8")
+    if mutated == source:
+        # It writes its imports into every file it can parse.
+        return source, [], "mutmut could not parse it"
+    spans = json.loads((mutants / f"{file}.spans").read_text())["spans"]
+    return source, list(sites(source, mutated, spans, json.loads(meta.read_text()))), None
+
+
+def shard(argv):
+    (k, n), project, mutants = map(int, argv[0].split("/")), Path(argv[1]), Path(argv[2])
+    turns, mine, total = {}, [], 0
+    for file in sorted(set(argv[3:])):
+        for line, description, _, name in read_sites(project, mutants, file)[1]:
+            total += 1
+            if turns.setdefault((file, line, description), len(turns)) % n == k:
+                mine.append(name)
+    print(f"py:mutate: shard {argv[0]} keeps {len(mine)} of {total} mutant(s)", file=sys.stderr)
+    print("".join(f"{name}\n" for name in mine), end="")
+    return 0
+
+
 def main(argv):
+    if argv[1] == "--shard":
+        return shard(argv[2:])
+    mine = None
+    if argv[1] == "--mine":
+        mine = set(Path(argv[2]).read_text(encoding="utf-8").splitlines())
+        argv = argv[2:]
     project, mutants, lcov, logs, status = *map(Path, argv[1:5]), argv[5]
     hits = read_hits(lcov)
     unjudged = []
     totals = Counter()
     for file in argv[6:]:
-        meta_path = mutants / f"{file}.meta"
-        source = (project / file).read_text(encoding="utf-8")
-        mutated, spans, meta = source, {}, {"exit_code_by_key": {}}
-        if any(isinstance(node, FUNCTION) for node in ast.walk(ast.parse(source))):
-            if not meta_path.is_file():
-                unjudged.append(f"{file}: mutmut made no mutants, it exited {status}")
-                continue
-            mutated = (mutants / file).read_text(encoding="utf-8")
-            if mutated == source:
-                # It writes its imports into every file it can parse.
-                unjudged.append(f"{file}: mutmut could not parse it")
-                continue
-            meta = json.loads(meta_path.read_text())
-            spans = json.loads((mutants / f"{file}.spans").read_text())["spans"]
+        source, found, problem = read_sites(project, mutants, file, status)
+        if problem:
+            unjudged.append(f"{file}: {problem}")
+            continue
+        waived = "mutate:equivalent" in source
+        if mine is not None and not waived and not any(name in mine for *_, name in found):
+            continue
         starts = statement_starts(source)
         count, errors, out = Counter(), defaultdict(list), []
-        for line, description, code in sorted(sites(source, mutated, spans, meta), key=lambda site: site[0]):
+        for line, description, code, name in sorted(found, key=lambda site: site[0]):
+            if mine is not None and name not in mine:
+                if waived:
+                    out.append(f"ELSEWHERE {file}:{line} {description}")
+                continue
             if code in KILLED:
                 verdict = "KILLED"
                 totals["timeout"] += code in TIMEOUT
