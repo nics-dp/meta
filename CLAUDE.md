@@ -226,7 +226,12 @@ before changing any of these; the mechanism is in the code, the history in
   with OpenMP at its default, synth-core's tests hang or crawl into their
   timeout and many of its mutants read as killed without a test having failed.
   mutmut mutates functions and methods only, never module level code or a
-  function under a decorator other than staticmethod and classmethod.
+  function under a decorator other than staticmethod and classmethod. Its
+  shards split mutants, not files: one file can hold more work than a job has
+  time for. Every shard makes the same list and takes every nth of it; the
+  mutants of one line that make the same change stay together, because a
+  waiver cannot tell them apart, and a file with a waiver lists the other
+  shards' mutants as ELSEWHERE, so none reads as stale there.
   → the header comment in `.mise/tasks/py/mutate`, `lib/mutmut-sites.py`;
   regression suite `python3 .github/tests/test_py_mutate.py`.
 - CRAP and mutation testing run in the consumers' weekly `quality-scan.yml`

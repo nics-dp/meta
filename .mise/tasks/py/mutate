@@ -5,7 +5,7 @@
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
 #USAGE arg "[files]" var=#true var_min=0 help="Python source files to mutate (default: the pull request's added or modified files)"
 #USAGE flag "--all" help="Mutate every Python source file, not only a pull request's changes"
-#USAGE flag "--shard <shard>" help="Mutate only this share of the files, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
+#USAGE flag "--shard <shard>" help="Test only this share of the mutants, as k/n (0-based); a CI matrix of n jobs passes 0/n to n-1/n"
 
 # mutmut writes every mutant of a function next to the original, runs the suite
 # once to learn which tests call which function, then forks one test run per
@@ -32,11 +32,11 @@
 # OMP_NUM_THREADS=1 keeps the runs side by side from fighting over the cores,
 # which can slow one past its limit as well.
 #
-# --shard k/n keeps the files at positions k, k+n, k+2n... of the sorted list
-# (lib/quality-tools quality_shard_files), so n jobs split one run's files.
-# Each shard still runs the whole suite three times (coverage, mutmut's test
+# --shard k/n tests every nth mutant (lib/mutmut-sites.py --shard), so n jobs
+# split one run evenly even when one file holds most of the work. Each shard
+# makes all mutants and runs the whole suite three times (coverage, mutmut's test
 # map and its clean run), because any test may cover any file; its summary and
-# exit status cover its own files, and a shard left with no file passes.
+# exit status cover its own mutants, and a shard left with none passes.
 
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -76,11 +76,6 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 files=("${files[@]#./}")
-quality_shard_files py:mutate || exit 2
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "py:mutate: shard $QUALITY_SHARD has no Python source file to mutate"
-  exit 0
-fi
 
 workers=()
 if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
@@ -112,19 +107,50 @@ done
 "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-settings.py" "$work/project/pyproject.toml" "$PY_TEST_PATHS" \
   ${functions[@]+"${functions[@]}"}
 
-status=0
-: > "$work/mutmut.log"
-# With an empty only_mutate mutmut would mutate every file.
-if [ "${#functions[@]}" -gt 0 ]; then
+# mutmut_run [<mutant>...]: test these mutants, or all of them
+mutmut_run() {
   # shellcheck disable=SC2016 # expanded by the inner shell, from its arguments
   OMP_NUM_THREADS=1 PYTHONPATH="$lib/mutmut-absent${PYTHONPATH:+:$PYTHONPATH}" \
     "${PY_RUNNER_ARR[@]}" --with "mutmut==$MUTMUT_VERSION" \
-    sh -c 'cd "$1" && shift && exec mutmut run "$@"' sh "$work/project" ${workers[@]+"${workers[@]}"} \
-    > "$work/mutmut.log" 2>&1 || status=$?
+    sh -c 'cd "$1" && shift && exec mutmut run "$@"' sh "$work/project" ${workers[@]+"${workers[@]}"} "$@" \
+    >> "$work/mutmut.log" 2>&1
+}
+
+status=0
+mine=()
+: > "$work/mutmut.log"
+if [ -n "$QUALITY_SHARD" ]; then
+  mine=(--mine "$work/mine")
+  : > "$work/mine"
+fi
+# With an empty only_mutate mutmut would mutate every file.
+if [ "${#functions[@]}" -gt 0 ]; then
+  if [ -z "$QUALITY_SHARD" ]; then
+    mutmut_run || status=$?
+  else
+    # Which mutants there are is known once mutmut has made them. Asked for one
+    # that does not exist it makes them all, maps the tests and stops; the next
+    # run goes on from there.
+    mutmut_run "no such mutant" || status=$?
+    "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-sites.py" --shard "$QUALITY_SHARD" "$work/project" "$work/mutants/tree" \
+      "${functions[@]}" > "$work/mine"
+    if grep -q 'Filtered for specific mutants, but nothing matches' "$work/mutmut.log"; then
+      status=0
+      : > "$work/mutmut.log"
+      names=()
+      while IFS= read -r name; do names+=("$name"); done < "$work/mine"
+      # Without a name it would test them all.
+      if [ "${#names[@]}" -gt 0 ]; then mutmut_run "${names[@]}" || status=$?; fi
+    fi
+  fi
 fi
 # The progress line is redrawn after a carriage return, between what the test
-# runs print as they exit; only a failure needs more than its last state.
-sed -e 's/.*\r//' -e '/🎉/d' "$work/mutmut.log" | tail -n "$([ "$status" -eq 0 ] && echo 2 || echo 200)"
+# runs print as they exit; only a failure needs more than its speed.
+if [ "$status" -eq 0 ]; then
+  sed -n 's/.*\r//; / mutations\/second$/p' "$work/mutmut.log"
+else
+  sed -e 's/.*\r//' -e '/🎉/d' "$work/mutmut.log" | tail -n 200
+fi
 
 if [ "$status" -ne 0 ] && grep -qE '^(Failed to run clean test|failed to collect stats)' "$work/mutmut.log"; then
   echo "== $PY_TEST_PATHS (exit 2)" >> "$report"
@@ -133,8 +159,12 @@ if [ "$status" -ne 0 ] && grep -qE '^(Failed to run clean test|failed to collect
 else
   # mutmut stops here when no test calls any function of these files.
   if grep -q 'could not find any test case for any mutant' "$work/mutmut.log"; then status=untested; fi
-  "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-sites.py" "$work/project" "$work/mutants/tree" target/coverage/python/lcov.info \
-    "$work/logs" "$status" "${files[@]}"
+  "${PY_RUNNER_ARR[@]}" python "$lib/mutmut-sites.py" ${mine[@]+"${mine[@]}"} "$work/project" "$work/mutants/tree" \
+    target/coverage/python/lcov.info "$work/logs" "$status" "${files[@]}"
+  # A shard without a mutant has none to show that mutmut never got to test any.
+  if [ -n "$QUALITY_SHARD" ] && [ ! -s "$work/mine" ] && [[ "$status" =~ ^[1-9] ]]; then
+    echo "mutmut exited $status before it tested a mutant" >> "$work/logs/unjudged"
+  fi
   for f in "${files[@]}"; do
     log=$work/logs/$f.log
     [ -f "$log" ] || continue
