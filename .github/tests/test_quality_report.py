@@ -77,15 +77,16 @@ class QualityReportTests(unittest.TestCase):
         for f in self.tmp.glob("quality-report-*.txt"):
             f.rename(self.tmp / "quality-reports" / f.name)
 
-    def build(self, *jobs):
+    def build(self, *jobs, unfinished=()):
         """jobs: (name, conclusion); a name starting with "caller" is the full one the API lists.
-        Returns the findings count and the issue body."""
+        Returns the findings count and the issue body, or the error with a job unfinished."""
         listed = [
             {"name": n if n.startswith("caller") else f"{n} / {n}", "status": "completed", "conclusion": c,
              "html_url": "https://x.invalid/job"}
             for n, c in jobs
         ]
-        listed.append({"name": "report / report", "status": "in_progress", "conclusion": None, "html_url": ""})
+        for name in (*unfinished, "report"):
+            listed.append({"name": f"{name} / {name}", "status": "in_progress", "conclusion": None, "html_url": ""})
         (self.tmp / "jobs.json").write_text(json.dumps([{"jobs": listed}]))
         (self.tmp / "gh").write_text(f'#!/bin/sh\ncat "{self.tmp}/jobs.json"\n')
         (self.tmp / "gh").chmod(0o755)
@@ -103,6 +104,9 @@ class QualityReportTests(unittest.TestCase):
         )
         script = run_block("quality-report.yml", "Build report")
         r = subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True, check=False)
+        if unfinished:
+            self.assertEqual(r.returncode, 1, r.stderr)
+            return r.stderr
         self.assertEqual(r.returncode, 0, r.stderr)
         findings = re.findall(r"^findings=(\d+)$", (self.tmp / "output").read_text(), re.MULTILINE)[-1]
         return int(findings), (self.tmp / "quality-issue.md").read_text()
@@ -155,6 +159,12 @@ class QualityReportTests(unittest.TestCase):
         self.assertIn("[Cut short](https://x.invalid/job)：cancelled，只有部分結果", body)
         self.assertIn("[Never uploaded](https://x.invalid/job)：success，沒有結果", body)
         self.assertNotIn("[Empty shard]", body)
+
+    def test_a_scan_the_report_did_not_wait_for_stops_it(self):
+        self.upload("Go CRAP", crap(("Fine", "m/a", 1, 100.0, 1.0)))
+        error = self.build(("Go CRAP", "success"), unfinished=["Go Mutation 0/2"])
+        self.assertIn("not completed: Go Mutation 0/2 / Go Mutation 0/2", error)
+        self.assertFalse((self.tmp / "quality-issue.md").exists())
 
     def test_skipped_job_is_not_clean(self):
         findings, body = self.build(("caller", "skipped"))

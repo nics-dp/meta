@@ -71,7 +71,7 @@ jobs:
         id: build
         shell: python3 -I {0}
         run: |
-          import json, os, re, subprocess
+          import json, os, re, subprocess, sys
           from pathlib import Path
 
           env = os.environ
@@ -84,9 +84,15 @@ jobs:
               ["gh", "api", "--paginate", "--slurp",
                f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100"],
               check=True, capture_output=True, text=True).stdout)
-          # Every job this one needs has completed; the only one still running is this one.
           # A skipped one stays in: it scanned nothing, so it must not read as clean.
-          jobs = [j for p in pages for j in p["jobs"] if j["status"] == "completed"]
+          listed = [j for p in pages for j in p["jobs"]]
+          jobs = [j for j in listed if j["status"] == "completed"]
+          # Every job this one needs has completed, so the only one still running is this
+          # one. A scan the caller's `needs` leaves out would be missing from the issue,
+          # which could then close as clean.
+          if not jobs or len(listed) - len(jobs) > 1:
+              unfinished = "、".join(j["name"] for j in listed if j["status"] != "completed")
+              sys.exit(f"::error::the report job must need every scan job; not completed: {unfinished}")
 
           # crapper's metrics file, which quality_crap_score appends to the table: the
           # table rounds to one decimal, so a score just over the threshold reads as equal.
