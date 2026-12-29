@@ -231,7 +231,7 @@ class ProjectTest(unittest.TestCase):
 class FailedRunTest(ProjectTest):
     path = os.environ["PATH"]
 
-    def stub(self, stryker):
+    def stub(self, stryker, files="src/a.ts src/b.ts"):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir(exist_ok=True)
         (bin_dir / "bun").write_text(BUN)
@@ -240,7 +240,7 @@ class FailedRunTest(ProjectTest):
         (bin_dir / "mise").write_text(f'#!/bin/bash\nexport STUB_MISE=$2\nexec {shutil.which("node")} "${{@:5}}"\n')
         (bin_dir / "mise").chmod(0o755)
         (self.tmp / "stryker.js").write_text(stryker)
-        return self.run_atom("src/a.ts src/b.ts", PATH=f"{bin_dir}{os.pathsep}{self.path}",
+        return self.run_atom(files, PATH=f"{bin_dir}{os.pathsep}{self.path}",
                              STUB_STRYKER=str(self.tmp / "stryker.js"))
 
     def test_failing_first_run(self):
@@ -284,6 +284,13 @@ class FailedRunTest(ProjectTest):
         code, out, report = run(waiver, "deny")
         self.assertEqual(code, 1, out)
         self.assertIn("STALE     src/a.ts:1", report)
+
+    def test_a_file_named_twice(self):
+        code, out, report = self.stub(
+            "require('fs').writeFileSync('target/stryker/mutation.json', '{\"files\":{}}');"
+            "console.log('Found 1 of 9 file(s) to be mutated.')", files="src/a.ts ./src/a.ts src/a.ts")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(report.count("== src/a.ts (exit 0)"), 1, report)
 
     def test_mutant_without_a_verdict(self):
         report = {"files": {"src/a.ts": {"source": "x", "mutants": [mutant(1, 1, 2, "y", "RuntimeError")]}}}
