@@ -139,7 +139,7 @@ def comment_nodes(path: Path, source: bytes) -> list[tuple[object, str]]:
                 found.append((node, text))
             continue
         stack.extend(node.children)
-    return sorted(found, key=lambda item: item[0].start_byte)
+    return sorted(found, key=lambda item: tuple(item[0].start_point))
 
 
 def line_comments(path: Path) -> list[tuple[int, str]]:
