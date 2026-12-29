@@ -15,7 +15,8 @@
 # runs from one the tests are too weak to catch (lib/mutmut-sites.py). A
 # surviving mutant, a mutant without a verdict or a failing baseline fails the
 # atom, except a survivor waived on its own line by a `mutate:equivalent`
-# comment; a stale or malformed waiver fails it too (lib/mutate-waive.py).
+# comment; a stale or malformed waiver fails it too (lib/mutate-waive.py), and so
+# does a `pragma: no mutate` comment, mutmut's own way to leave mutants out.
 # Outside a pull request, with no files named and no --all, there is nothing to
 # mutate. --all takes hours on a large project: run it sharded, on a schedule.
 #

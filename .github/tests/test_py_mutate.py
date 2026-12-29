@@ -203,6 +203,29 @@ class PyMutateTest(unittest.TestCase):
                 report = self.mutate("def broken(:\n", says="Traceback", exit=1, env={"usage_shard": shard})
                 self.assertTrue(any(r.startswith("UNREADABLE pkg/calc.py: not valid Python: ") for r in report), report)
 
+    def test_a_pragma_does_not_pass(self):
+        source = (
+            'TEXT = "# pragma: no mutate"\n\n\ndef add(a, b):  # pragma: no mutate block\n    return a + b\n\n\n'
+            "def cut(a, b):\n    # pragma: no mutate start\n    c = a - b\n    # pragma: no mutate end\n    return c\n"
+        )
+        _, cut = source.split("\n\n\n", 1)[1].split("\n\n\n")
+        want = (
+            "UNREADABLE pkg/calc.py: mutants left out by a pragma: no mutate comment; "
+            "use mutate:equivalent instead (line 4, 9, 11)"
+        )
+        functions = [("cut", cut, [("return c", "return None", 1)])]
+        self.assertIn(want, self.mutate(source, functions))
+        for _, report in self.shards(2, source, functions, expect=[1, 1]):
+            self.assertIn(want, report)
+        # mutmut gives up on a start without its end, and on all files with it.
+        report = self.mutate(source.replace("# pragma: no mutate end", "#"), says="PragmaParseError", exit=1)
+        self.assertIn("UNREADABLE pkg/calc.py: mutmut made no mutants, it exited 1", report)
+        self.assertIn(want.replace(", 11)", ")"), report)
+        for text in ('"# pragma: no mutate"', "1  # pragma: no cover", "1  # no mutate"):
+            with self.subTest(text=text):
+                kept = f"def one():\n    return {text}\n"
+                self.mutate(kept, [("one", kept, [("return", "yield", 1)])], expect=0)
+
     def test_a_mutant_with_the_text_of_the_original(self):
         # What mutmut makes of 1e+20 + 1.
         source = "def big(x):\n    return x + 1e+20\n"
