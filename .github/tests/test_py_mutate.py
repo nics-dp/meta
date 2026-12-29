@@ -338,6 +338,17 @@ class PyMutateTest(unittest.TestCase):
         report = self.mutate(source, mutants={"pkg/calc.py": files})
         self.assertIn("SURVIVED  pkg/calc.py:13 is -> is not", report)
 
+    def test_a_name_that_is_cut_tells_the_code_from_other_code(self):
+        def names(text):
+            source = f"def f():\n    return {text}\n"
+            report = self.mutate(source, [("f", source, [(text, "None", 0)])])
+            return [r.removeprefix("SURVIVED  pkg/calc.py:") for r in report if r.startswith("SURVIVED")]
+
+        [one], [other] = names("x" * 90 + "1"), names("x" * 90 + "2")
+        self.assertNotEqual(one, other)
+        self.assertRegex(other, rf"^2 {'x' * 77}\.\.\. -> None #[0-9a-f]{{6}}$")
+        self.assertEqual(names("x" * 80), [f"2 {'x' * 80} -> None"])
+
     def test_a_waiver_names_the_mutant_as_the_report_does(self):
         body = 'def f(x):\n    return x or ""  #mutate:equivalent "%s" the caller drops it\n'
         for named, expect, word in [("\'\' -> \'XXXX\'", 0, "WAIVED "), ("or -> and", 1, "STALE ")]:

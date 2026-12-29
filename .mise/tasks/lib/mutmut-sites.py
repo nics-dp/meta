@@ -14,7 +14,9 @@ stopped because no test calls any function of these files. Each line is
 
 or `delete <original>`, the smallest run of tokens the mutant changes, on the
 line where that run starts. A `mutate:equivalent` waiver names it the same way,
-so a double quote is written as a single one. The log ends with a Total line.
+so a double quote is written as a single one. A long text is cut, and the name
+then ends in a mark made from all of it, so that a waiver goes stale when the part
+that is not shown changes. The log ends with a Total line.
 
     KILLED     a test failed, or ran past its timeout
     SURVIVED   the tests that call the function passed, and <lcov> does not say
@@ -40,6 +42,7 @@ on the same line, are dealt out as one: which of them it waives depends on which
 survived.
 """
 import ast
+import hashlib
 import io
 import json
 import re
@@ -64,9 +67,14 @@ LONGEST = 80
 TOKEN = re.compile(r"\"\"|''|\d[\w.]*|\w+|\*\*=|//=|<<=|>>=|->|\*\*|//|<<|>>|[-+*/%&|^@<>=!:]=|\s+|.", re.S)
 
 
-def clip(text):
-    text = " ".join(text.split()).replace('"', "'")
-    return text if len(text) <= LONGEST else text[: LONGEST - 3] + "..."
+def describe(gone, new):
+    """The name of a mutant that turns the code <gone> into <new>."""
+    texts = [" ".join(text.split()) for text in (gone, new)]
+    gone, new = (text if len(text) <= LONGEST else text[: LONGEST - 3] + "..." for text in texts)
+    name = (f"{gone} -> {new}" if new else f"delete {gone}").replace('"', "'")
+    if [gone, new] == texts:
+        return name
+    return f"{name} #{hashlib.sha256(repr(texts).encode()).hexdigest()[:6]}"
 
 
 def difference(original, mutant):
@@ -90,7 +98,7 @@ def difference(original, mutant):
         start -= 1 if start else 0
     gone, new = "".join(a[start : len(a) - end]), "".join(b[start : len(b) - end])
     offset = len("".join(a[:start])) + len(gone) - len(gone.lstrip())
-    return offset, f"{clip(gone)} -> {clip(new)}" if new.strip() else f"delete {clip(gone)}"
+    return offset, describe(gone, new)
 
 
 def read_hits(lcov):
@@ -168,8 +176,8 @@ def sites(source, mutated, spans, meta):
         at = line_offsets[row - 1] + column
         if original == changed:
             # 1e+20 plus one is written 1e+20 again.
-            same = clip(source[at : line_offsets[end_row - 1] + end_column])
-            yield row, f"{same} -> {same}", code, key
+            same = source[at : line_offsets[end_row - 1] + end_column]
+            yield row, describe(same, same), code, key
             continue
         offset, description = difference(original, changed)
         body = source.rfind(name + original, 0, at + len(name + original))
