@@ -61,14 +61,14 @@ shift
 exec "$STUB_PYTHON" "$STUB_WAIVE" "$@"
 """
 # mutate-waive.py reads comments from a tree-sitter grammar, which needs a
-# download; here a comment is what follows a #.
-WAIVE = """import re, runpy, sys, types
+# download; here the comments are Python's own tokens.
+WAIVE = """import io, runpy, sys, tokenize, types
 def parser(_):
     def parse(source):
-        rows = enumerate(source.split(b"\\n"))
+        tokens = tokenize.tokenize(io.BytesIO(source).readline)
         node = lambda kind, line, text, children: types.SimpleNamespace(
             type=kind, start_point=(line, 0), text=text, children=children)
-        found = [node("comment", i, m[0], []) for i, row in rows if (m := re.search(rb"#.*", row))]
+        found = [node("comment", t.start[0] - 1, t.string.encode(), []) for t in tokens if t.type == tokenize.COMMENT]
         return types.SimpleNamespace(root_node=node("module", 0, b"", found))
     return types.SimpleNamespace(parse=parse)
 sys.modules["tree_sitter_language_pack"] = types.SimpleNamespace(get_parser=parser)
@@ -330,6 +330,24 @@ class PyMutateTest(unittest.TestCase):
                 source = body % named
                 report = self.mutate(source, [("f", source, [('x or ""', 'x or "XXXX"', 0)])], expect=expect)
                 self.assertTrue(any(r.startswith(word) for r in report), report)
+
+    def test_a_waiver_inside_the_changed_code_does_not_rename_the_mutant(self):
+        both = "def f(a, b):\n    return (a > 1 and@\n            b > 1)\n"
+        make = "def f(a):\n    return dict(\n        kind='x',@\n        value=a,\n    )\n"
+        for source, old, new, name in [
+            (both, "and@\n            ", "or ", "and -> or"),
+            (both.replace("@", "  # noqa@"), "and  # noqa@\n            ", "or ", "and # noqa -> or"),
+            (make, "kind='x',@\n        ", "", "delete kind='x',"),
+            # In a string it is no comment, and the string is what changes.
+            (make.replace("x", "# mutate:equivalent"), "kind='# mutate:equivalent',@\n        ", "", "delete kind='# mutate:equivalent',"),
+        ]:
+            for waiver, word in [("", "SURVIVED "), (f'  # mutate:equivalent "{name}" why', "WAIVED   ")]:
+                with self.subTest(name=name, waiver=waiver):
+                    text, change = source.replace("@", waiver), (old.replace("@", waiver), new, 0)
+                    line = text.count("\n", 0, text.index(change[0])) + 1
+                    report = self.mutate(text, [("f", text, [change])], expect=not waiver)
+                    self.assertEqual(report[2], f"{word} pkg/calc.py:{line} {name}" + ("  # why" if waiver else ""))
+                    self.assertEqual([r for r in report if r.startswith("STALE")], [])
 
     def shards(self, n, source, functions, expect):
         """Per shard: the names it handed to mutmut and its report."""
