@@ -1,0 +1,328 @@
+"""Check what py:mutate asks mutmut to test and how it reads the answer.
+
+Run with: python3 .github/tests/test_py_mutate.py
+No mutant runs. A stub test runner takes mutmut's place: it records the
+settings the atom wrote for it and leaves the files mutmut 3.10 leaves in its
+mutants directory, with the exit codes a case gives. A stub uvx runs the waiver
+pass with this interpreter.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ATOM = ROOT / ".mise/tasks/py/mutate"
+BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+
+# The atom's three uses of PY_RUNNER: python, coverage, and
+# --with mutmut==<version> sh -c <script> sh <project> [<mutmut argument>...]
+RUNNER = """#!/usr/bin/env bash
+case "$1" in
+  python) shift; [ "$1" = -c ] || exec "$STUB_PYTHON" "$@" ;;
+  coverage) [ "$2" != lcov ] || printf '%s' "$STUB_LCOV" > "${!#}" ;;
+  --with) echo "$2" > "$STUB_CALLS"; shift 6; exec "$STUB_PYTHON" "$STUB_MUTMUT" "$@" ;;
+esac
+"""
+MUTMUT = """import json, os, sys, tomllib
+from pathlib import Path
+project = Path(sys.argv[1])
+settings = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]
+files = sorted(str(p.relative_to(project)) for p in project.rglob("*") if p.is_file())
+with open(os.environ["STUB_CALLS"], "a") as f:
+    f.write(json.dumps({"settings": settings, "args": sys.argv[2:], "files": files, "omp": os.environ.get("OMP_NUM_THREADS"), "path": os.environ["PYTHONPATH"]}))
+answer = json.loads(os.environ["STUB_ANSWER"])
+print("spinner\\r\\n" + answer.get("says", ""))
+for name, left in answer.get("mutants", {}).items():
+    at = project / settings["mutants_dir"] / name
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.write_text(left["code"])
+    Path(f"{at}.spans").write_text(json.dumps({"version": 1, "spans": left["spans"]}))
+    Path(f"{at}.meta").write_text(json.dumps(left["meta"]))
+sys.exit(answer.get("exit", 0))
+"""
+UVX = """#!/usr/bin/env bash
+while [ "$#" -gt 0 ] && [ "$1" != python ]; do shift; done
+shift
+exec "$STUB_PYTHON" "$STUB_WAIVE" "$@"
+"""
+# mutate-waive.py reads comments from a tree-sitter grammar, which needs a
+# download; here a comment is what follows a #.
+WAIVE = """import re, runpy, sys, types
+def parser(_):
+    def parse(source):
+        rows = enumerate(source.split(b"\\n"))
+        node = lambda kind, line, text, children: types.SimpleNamespace(
+            type=kind, start_point=(line, 0), text=text, children=children)
+        found = [node("comment", i, m[0], []) for i, row in rows if (m := re.search(rb"#.*", row))]
+        return types.SimpleNamespace(root_node=node("module", 0, b"", found))
+    return types.SimpleNamespace(parse=parse)
+sys.modules["tree_sitter_language_pack"] = types.SimpleNamespace(get_parser=parser)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def mutmut_files(source, module, functions):
+    """What mutmut leaves for <source>: functions is [(name, text, [(changed
+    text, replacement, exit code), ...]), ...], with a method named Class.name."""
+    code, spans, codes, places = "", {}, {}, {}
+
+    def add(name, text):
+        nonlocal code
+        first = code.count("\n") + 1
+        code += text
+        spans[name] = [first, first + text.count("\n") - 1]
+
+    for name, text, mutants in functions:
+        owner, _, short = name.rpartition(".")
+        mangled = f"xǁ{owner}ǁ{short}" if owner else f"x_{short}"
+        add(f"{mangled}__mutmut_orig", text.replace(short, f"{mangled}__mutmut_orig", 1))
+        for i, (old, new, status) in enumerate(mutants, 1):
+            mutant = f"{mangled}__mutmut_{i}"
+            assert text.count(old) == 1, old
+            add(mutant, text.replace(old, new).replace(short, mutant, 1))
+            before = source[: source.index(text) + text.index(old)]
+            line = before.count("\n") + 1
+            codes[f"{module}.{mutant}"] = status
+            places[f"{module}.{mutant}"] = [line, len(before) - before.rfind("\n") - 1, line, 0]
+    return {"code": code, "spans": spans, "meta": {"exit_code_by_key": codes, "source_span_by_key": places}}
+
+
+class PyMutateTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name).resolve()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name, body in [("runner", RUNNER), ("uvx", UVX)]:
+            (self.bin / name).write_text(body)
+            (self.bin / name).chmod(0o755)
+        (self.tmp / "mutmut.py").write_text(MUTMUT)
+        (self.tmp / "waive.py").write_text(WAIVE)
+        self.repo = self.tmp / "repo"
+        (self.repo / "tests").mkdir(parents=True)
+        (self.repo / "pyproject.toml").write_text('[project]\nname = "x"\n')
+        (self.repo / ".gitignore").write_text("target\nignored.txt\n")
+        (self.repo / "ignored.txt").write_text("x")
+        (self.repo / "tests/test_calc.py").write_text("")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+
+    def mutate(self, source, functions=(), expect=1, lcov="", file="pkg/calc.py", env=None, **answer):
+        path = self.repo / file
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(source)
+        if functions:
+            answer["mutants"] = {file: mutmut_files(source, "pkg.calc", functions)}
+        report = self.tmp / "report.txt"
+        report.unlink(missing_ok=True)
+        result = subprocess.run(
+            [BASH, str(ATOM)],
+            cwd=self.repo,
+            env={k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "PY_", "usage_", "QUALITY_", "OMP_"))}
+            | {
+                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                "PY_RUNNER": str(self.bin / "runner"),
+                "STUB_PYTHON": sys.executable,
+                "STUB_MUTMUT": str(self.tmp / "mutmut.py"),
+                "STUB_WAIVE": str(self.tmp / "waive.py"),
+                "STUB_CALLS": str(self.tmp / "calls"),
+                "STUB_LCOV": lcov,
+                "STUB_ANSWER": json.dumps(answer),
+                "QUALITY_REPORT": str(report),
+                "usage_files": file,
+            }
+            | (env or {}),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+        self.out = result.stdout + result.stderr
+        return report.read_text().splitlines() if report.exists() else []
+
+    ADD = "def add(a, b):\n    c = a + b\n    if c > 9:\n        c = 9\n    return c\n"
+
+    def test_each_exit_code_becomes_a_truthful_status(self):
+        lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,4\nDA:3,4\nDA:4,0\nDA:5,0\nend_of_record\n"
+        report = self.mutate(
+            self.ADD,
+            [("add", self.ADD, [
+                ("a + b", "a - b", 1),
+                ("a + b", "None", -24),
+                ("> 9", ">= 9", 0),
+                ("c = 9", "c = 10", 0),
+                ("return c", "return None", 33),
+            ])],
+            lcov=lcov,
+        )
+        self.assertEqual(report[0], "### Mutation testing")
+        self.assertEqual(report[1], "== pkg/calc.py (exit 3)")
+        self.assertEqual([r for r in report if r.startswith("SURVIVED")], ["SURVIVED  pkg/calc.py:3 > -> >="])
+        # The two on lines 4 and 5 are not the tests' failure to notice.
+        self.assertRegex(report[-1], r"^Total +2 +1 +2 +5 +66\.7%$")
+        self.assertIn("2 killed (1 by timeout)", self.out)
+
+    def test_a_crash_or_a_mutant_never_run_is_not_a_kill(self):
+        report = self.mutate(
+            self.ADD,
+            [("add", self.ADD, [("a + b", "a - b", 1), ("> 9", ">= 9", -11), ("c = 9", "c = 10", -11), ("return c", "return None", None)])],
+            exit=1,
+        )
+        self.assertIn("UNREADABLE pkg/calc.py: 2 mutant(s) without a verdict, the test run died of signal 11 (line 3, 4)", report)
+        self.assertIn("UNREADABLE pkg/calc.py: 1 mutant(s) without a verdict, not run, mutmut exited 1 (line 5)", report)
+        self.assertTrue(any(r.startswith("Total ") and r.split()[1:5] == ["1", "0", "0", "1"] for r in report), report)
+
+    def test_a_file_mutmut_did_not_mutate_is_reported(self):
+        report = self.mutate(self.ADD, says="Traceback", exit=1)
+        self.assertIn("UNREADABLE pkg/calc.py: mutmut made no mutants, it exited 1", report)
+
+    def test_a_file_mutmut_could_not_parse_is_reported(self):
+        # mutmut copies it as it is and says nothing.
+        files = {"code": self.ADD, "spans": {}, "meta": {"exit_code_by_key": {}, "source_span_by_key": {}}}
+        report = self.mutate(self.ADD, mutants={"pkg/calc.py": files})
+        self.assertIn("UNREADABLE pkg/calc.py: mutmut could not parse it", report)
+
+    def test_a_file_without_a_function_is_not_handed_to_mutmut(self):
+        for source, expect, word in [("LIMIT = 9\n", 0, "Total "), ('LIMIT = 9  #mutate:equivalent "9 -> 10" x\n', 1, "STALE ")]:
+            with self.subTest(source=source):
+                report = self.mutate(source, expect=expect)
+                self.assertTrue(any(r.startswith(word) for r in report), report)
+                self.assertFalse((self.tmp / "calls").exists())
+
+    def test_a_failing_baseline_judges_nothing(self):
+        for says in ("Failed to run clean test", "failed to collect stats. runner returned 1"):
+            with self.subTest(says=says):
+                report = self.mutate(self.ADD, [("add", self.ADD, [("a + b", "a - b", None)])], says=says, exit=1)
+                self.assertEqual(report, ["### Mutation testing", "== tests (exit 2)"])
+                self.assertIn("baseline tests failed", self.out)
+
+    def test_functions_no_test_calls_are_uncovered(self):
+        report = self.mutate(
+            self.ADD,
+            [("add", self.ADD, [("a + b", "a - b", None)])],
+            expect=0,
+            says="Stopping early, because we could not find any test case for any mutant.",
+            exit=1,
+        )
+        self.assertRegex(report[-1], r"^Total +0 +0 +1 +1 +n/a$")
+
+    def test_a_call_mutmut_did_not_see_is_not_uncovered(self):
+        source = "def add(a, b=1):\n    return a + b\n"
+        mutants = [("b=1", "b=2", 33), ("a + b", "a - b", 33)]
+        # The def line runs at import, so it says nothing about a call.
+        lcov = "SF:pkg/calc.py\nDA:1,1\nDA:2,%d\nend_of_record\n"
+        report = self.mutate(source, [("add", source, mutants)], expect=0, lcov=lcov % 0)
+        self.assertRegex(report[-1], r"^Total +0 +0 +2 +2 +n/a$")
+        one_line = "def add(a): return a + 1\n"
+        one = [("add", one_line, [("a + 1", "a - 1", 33)])]
+        report = self.mutate(one_line, one, expect=0, lcov="SF:pkg/calc.py\nDA:1,1\nend_of_record\n")
+        self.assertRegex(report[-1], r"^Total +0 +0 +1 +1 +n/a$")
+        report = self.mutate(source, [("add", source, mutants)], lcov=lcov % 1)
+        self.assertIn(
+            "UNREADABLE pkg/calc.py: 2 mutant(s) without a verdict, tests run the line, "
+            "but mutmut saw none of them call the function (line 1, 2)",
+            report,
+        )
+
+    def test_mutant_is_named_by_its_smallest_change_on_its_own_line(self):
+        method = (
+            "    def label(self, x):\n"
+            '        return join("a b",\n'
+            "                    x.name,\n"
+            "                    x is self)\n"
+        )
+        # U+2028 ends a line for str.splitlines, not for Python or mutmut.
+        source = f"SEPARATOR = '\u2028'\nclass Box:\n{method}\n\nclass Bag:\n{method}"
+        mutants = [
+            ('"a b"', '"XXa bXX"', "4 a b -> XXa bXX"),
+            ('"a b"', "None", "4 'a b' -> None"),
+            ("x.name,\n                    ", "", "5 delete x.name,"),
+            ("is", "is not", "6 is -> is not"),
+        ]
+        report = self.mutate(source, [("Box.label", method, [(old, new, 0) for old, new, _ in mutants])])
+        self.assertEqual(
+            [r.removeprefix("SURVIVED  pkg/calc.py:") for r in report if r.startswith("SURVIVED")],
+            [want for _, _, want in mutants],
+        )
+        # The same text in a second class is found at the second place.
+        files = mutmut_files(source, "pkg.calc", [("Bag.label", method, [("is", "is not", 0)])])
+        files["meta"]["source_span_by_key"]["pkg.calc.xǁBagǁlabel__mutmut_1"] = [13, 22, 13, 24]
+        report = self.mutate(source, mutants={"pkg/calc.py": files})
+        self.assertIn("SURVIVED  pkg/calc.py:13 is -> is not", report)
+
+    def test_a_waiver_names_the_mutant_as_the_report_does(self):
+        body = 'def f(x):\n    return x or ""  #mutate:equivalent "%s" the caller drops it\n'
+        for named, expect, word in [("\'\' -> \'XXXX\'", 0, "WAIVED "), ("or -> and", 1, "STALE ")]:
+            with self.subTest(named=named):
+                source = body % named
+                report = self.mutate(source, [("f", source, [('x or ""', 'x or "XXXX"', 0)])], expect=expect)
+                self.assertTrue(any(r.startswith(word) for r in report), report)
+
+    def test_mutmut_gets_a_copy_of_the_project_and_its_settings(self):
+        before = (
+            '  [tool . "mutmut"]\nsource_paths = [\n  "src",\n]\ndisable_mutation_types = ["string"]\n\n[project]\nname = "x"\n'
+        )
+        (self.repo / "pyproject.toml").write_text(before)
+        plugins = self.tmp / "plugins"
+        plugins.mkdir()
+        (plugins / "pytest_benchmark.py").write_text("")
+        self.mutate(
+            self.ADD,
+            [("add", self.ADD, [("a + b", "a - b", 1)])],
+            expect=0,
+            env={"QUALITY_MUTATE_MAX_WORKERS": "3", "usage_files": "./pkg/calc.py", "PYTHONPATH": str(plugins)},
+        )
+        version, call = (self.tmp / "calls").read_text().split("\n", 1)
+        self.assertRegex(version, r"^mutmut==\d+\.\d+\.\d+$")
+        call = json.loads(call)
+        self.assertEqual(call["settings"]["only_mutate"], ["pkg/calc.py"])
+        self.assertEqual(call["settings"]["disable_mutation_types"], ["string"])
+        self.assertEqual(call["settings"]["source_paths"], ["."])
+        self.assertEqual(call["settings"]["pytest_add_cli_args"], ["--benchmark-disable"])
+        self.assertEqual(call["settings"]["pytest_add_cli_args_test_selection"], ["tests"])
+        self.assertEqual(call["args"], ["--max-children", "3"])
+        # mutmut refuses a mutants_dir that is the current directory, also in a
+        # process a test starts inside the mutants directory.
+        mutants = Path("/work/project", call["settings"]["mutants_dir"])
+        inside = Path(os.path.normpath(mutants))
+        self.assertFalse(inside.is_relative_to(os.path.normpath(inside / call["settings"]["mutants_dir"])))
+        self.assertEqual(call["files"], [".gitignore", "pkg/calc.py", "pyproject.toml", "tests/test_calc.py"])
+        self.assertEqual((self.repo / "pyproject.toml").read_text(), before)
+        self.assertFalse((self.repo / "mutants").exists())
+        self.mutated_code_runs_without_mutmut(call["path"])
+        self.mutate(self.ADD, expect=2, env={"QUALITY_MUTATE_MAX_WORKERS": "0"})
+
+    def mutated_code_runs_without_mutmut(self, path):
+        """What a test that runs the project in its own environment needs."""
+        code = (
+            "from mutmut.mutation.trampoline import wrap_in_trampoline as _mutmut_mutated, MutantDict\n"
+            "from mutmut.mutation.trampoline import get_class_attribute as _mutmut_get_class_attribute\n"
+            "mutants: MutantDict = {}\n"
+            "class Box:\n"
+            "    @classmethod\n"
+            "    @_mutmut_mutated(mutants, is_classmethod=True)\n"
+            "    def two(cls): return 2\n"
+            "    def one(self): return 1\n"
+            "mutants['one'] = _mutmut_get_class_attribute(Box, 'one')\n"
+            "print(Box.two(), mutants['one'](Box()))\n"
+        )
+        installed = self.tmp / "site/mutmut/mutation"
+        installed.mkdir(parents=True)
+        for made in ("site/mutmut/__init__.py", "site/mutmut/mutation/__init__.py"):
+            (self.tmp / made).write_text("")
+        (installed / "trampoline.py").write_text("raise SystemExit('the installed mutmut')\n")
+        for search, want in [(path, "2 1"), (f"{path}{os.pathsep}{self.tmp / 'site'}", "the installed mutmut")]:
+            run = subprocess.run(
+                [sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": search}, capture_output=True, text=True
+            )
+            self.assertEqual((run.stdout + run.stderr).strip(), want)
+
+
+if __name__ == "__main__":
+    unittest.main()
