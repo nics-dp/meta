@@ -54,9 +54,10 @@ const big = LIMIT > 2 // mutate:equivalent "> -> >=" "LIMIT > 2 -> true" LIMIT i
 
 <template><p>{{ props.kind }} {{ LIMIT }} {{ big }}</p></template>
 """
-TEST = """import { readFileSync } from 'node:fs'
+TEST = """import { copyFileSync, readFileSync } from 'node:fs'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { open, readFile } from 'node:fs/promises'
 import { expect, test } from 'vitest'
 import Box from './Box.vue'
 import raw from './Box.vue?raw'
@@ -67,6 +68,15 @@ test('renders', async () => {
 test('source text', () => {
   expect(raw).toContain('const LIMIT = 1 + 2')
   expect(readFileSync('src/Box.vue', 'utf8')).toBe(raw)
+})
+test('source text through an open file', async () => {
+  const handle = await open('src/Box.vue')
+  expect(await readFile(handle, 'utf8')).toContain('<script setup')
+  await handle.close()
+})
+test('source text of a copy', () => {
+  copyFileSync('src/Box.vue', 'copy.vue')
+  expect(readFileSync('copy.vue', 'utf8')).toContain('<script setup')
 })
 """
 

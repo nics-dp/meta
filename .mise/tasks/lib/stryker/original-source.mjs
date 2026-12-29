@@ -14,7 +14,9 @@ const PROJECT = resolve('../../../..')
 /** The project's file behind a path in the working directory, if any. */
 export function original(path) {
   const inside = relative(process.cwd(), resolve(path))
-  return inside.startsWith('..') ? undefined : resolve(PROJECT, inside)
+  const source = resolve(PROJECT, inside)
+  // A copy a test made is only in the working directory.
+  return inside.startsWith('..') || !fs.existsSync(source) ? undefined : source
 }
 
 /** Whether Node's own loader called the function, to run the file: require(). */
@@ -34,7 +36,8 @@ if (!isMainThread && !fs[PATCHED]) {
   stryker.mutantCoverage ??= { static: {}, perTest: {} }
   const { readFileSync, readFile } = fs
   const redirect = (path, data) => {
-    if (typeof path === 'number' || !String(data).includes(INSTRUMENTED)) return undefined
+    // An open file, a descriptor or a FileHandle, does not say which path it has.
+    if (typeof path === 'number' || typeof path.fd === 'number' || !String(data).includes(INSTRUMENTED)) return undefined
     return original(path.href ? fileURLToPath(path.href) : String(path))
   }
   fs.readFileSync = function read(path, ...rest) {
