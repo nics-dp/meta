@@ -102,20 +102,24 @@ def read_hits(lcov):
 
 def statement_starts(source):
     """{line: first line of the innermost statement on it}: coverage.py counts a
-    statement at its first line only. A def counts as run once it is imported,
+    statement, an except and a case at its first line only. A def counts as run once it is imported,
     so its parameters go by the first statement of the body, and one with its
     body on the same line has no line that tells: 0."""
-    starts = {}
-    statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
-    for node in sorted(statements, key=lambda node: (node.lineno, -node.end_lineno)):
-        counted = node.lineno
+    starts, statements = {}, []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.stmt, ast.ExceptHandler)):
+            statements.append((node.lineno, node.end_lineno, node))
+        elif isinstance(node, ast.match_case):
+            statements.append((node.pattern.lineno, node.body[-1].end_lineno, node))
+    for first, last, node in sorted(statements, key=lambda statement: (statement[0], -statement[1])):
+        counted = first
         if isinstance(node, FUNCTION):
             counted = node.body[1 if ast.get_docstring(node) is not None and len(node.body) > 1 else 0].lineno
-        for line in range(node.lineno, node.end_lineno + 1):
+        for line in range(first, last + 1):
             starts[line] = counted
-    for node in statements:
-        if isinstance(node, FUNCTION) and starts[node.lineno] == node.lineno:
-            starts[node.lineno] = 0
+    for first, _, node in statements:
+        if isinstance(node, FUNCTION) and starts[first] == first:
+            starts[first] = 0
     return starts
 
 
@@ -134,12 +138,17 @@ def sites(source, mutated, spans, meta):
     for key, code in meta["exit_code_by_key"].items():
         mutant = key.rpartition(".")[2]
         function = mutant.rpartition("__mutmut_")[0]
-        original = text(f"{function}__mutmut_orig")
-        offset, description = difference(original, text(mutant))
+        original, changed = text(f"{function}__mutmut_orig"), text(mutant)
         # The function's place in the source, among others of the same text.
         name = function.rpartition("ǁ")[2] if "ǁ" in function else function[2:]
-        row, column = meta["source_span_by_key"][key][:2]
+        row, column, end_row, end_column = meta["source_span_by_key"][key]
         at = line_offsets[row - 1] + column
+        if original == changed:
+            # 1e+20 plus one is written 1e+20 again.
+            same = clip(source[at : line_offsets[end_row - 1] + end_column])
+            yield row, f"{same} -> {same}", code, key
+            continue
+        offset, description = difference(original, changed)
         body = source.rfind(name + original, 0, at + len(name + original))
         line = source.count("\n", 0, body + len(name) + offset) + 1 if body >= 0 else row
         yield line, description, code, key
@@ -158,7 +167,11 @@ def why(code, status):
 def read_sites(project, mutants, file, status=None):
     """(source, its sites, None), or (source, [], why mutmut made none)."""
     source = (project / file).read_text(encoding="utf-8")
-    if not any(isinstance(node, FUNCTION) for node in ast.walk(ast.parse(source))):
+    try:
+        nodes = list(ast.walk(ast.parse(source)))
+    except SyntaxError as error:
+        return source, [], f"not valid Python: {error.msg} (line {error.lineno})"
+    if not any(isinstance(node, FUNCTION) for node in nodes):
         return source, [], None
     meta = mutants / f"{file}.meta"
     if not meta.is_file():

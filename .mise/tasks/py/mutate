@@ -75,7 +75,22 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# in_project <path>: whether it is written from the project's root and stays in it
+in_project() {
+  case "/$1/" in //* | */../*) return 1 ;; esac
+}
+
+# mutmut and the coverage report know a file by one name only.
+files=("${files[@]#"$PWD"/}")
 files=("${files[@]#./}")
+list=$(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
+files=()
+while IFS= read -r f; do
+  in_project "$f" || { echo "py:mutate: $f is not a file of this project" >&2; exit 2; }
+  files+=("$f")
+done <<< "$list"
+# Tests outside the copy mutmut works on would test the project itself.
+in_project "$PY_TEST_PATHS" || { echo "py:mutate: PY_TEST_PATHS=$PY_TEST_PATHS is not a path inside the project" >&2; exit 2; }
 
 workers=()
 if [ -n "${QUALITY_MUTATE_MAX_WORKERS:-}" ]; then
