@@ -29,6 +29,8 @@ name: PR Issue Check
 #     fork-triggered runs, so the Project lookup cannot run).
 #   - PRs authored by a Bot (pull_request.user.type == "Bot": dependabot,
 #     renovate, the db-cfg submodule-bump App, …) succeed with a skip notice.
+#     So do PRs by the machine account nics-dp-bot: GitHub reports it as a
+#     "User", so it is matched by login.
 #     Automation PRs have no human issue behind them, and having a bot open
 #     its own tracking issue just to satisfy this gate would pollute the
 #     Project board with one throwaway item per dependency bump. This is an
@@ -123,6 +125,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           THIS_REPO: ${{ github.repository }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "::error::pr-issue-check must be called from a pull_request-triggered workflow (got: $EVENT_NAME)"
@@ -146,12 +149,12 @@ jobs:
             } >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [ "$AUTHOR_TYPE" = "Bot" ]; then
+          if [ "$AUTHOR_TYPE" = "Bot" ] || [ "$AUTHOR_LOGIN" = "nics-dp-bot" ]; then
             echo "run=false" >>"$GITHUB_OUTPUT"
             {
               echo "## PR Issue Check — skipped"
               echo ""
-              echo "PR 作者是 Bot,不受 linked-issue policy 約束:自動化 PR(dependabot / renovate / submodule bump 等)沒有對應的人工 issue,而讓 bot 自建 tracking issue 只會汙染 Project board。"
+              echo "PR 作者是 Bot,不受 linked-issue policy 約束:自動化 PR(dependabot / renovate / submodule bump / nics-dp-bot 等)沒有對應的人工 issue,而讓 bot 自建 tracking issue 只會汙染 Project board。"
             } >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
