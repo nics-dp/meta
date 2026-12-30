@@ -436,12 +436,17 @@ before changing any of these; the mechanism is in the code, the history in
   update on the Dependency Dashboard until someone approves it there
   (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
   fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
-  the approval off, so they open a PR at once, and the preset's
-  `vulnerabilityAlerts.automerge` merges it once its checks pass. Renovate
-  applies `vulnerabilityAlerts` after every package rule, so that covers a
-  major fix and a repository's `automerge: false` too. No other update
-  automerges. meta's package rules only group dependencies, set release age and
-  schedule, and hold back the releases an atom cannot use. → `renovate.json`,
+  the approval off, so they open a PR at once. Renovate merges a PR once its
+  checks pass and GitHub allows the merge: every update in the repositories of
+  the preset's automerge rule, which are those whose default branch requires
+  approvals, and security fixes everywhere (`vulnerabilityAlerts.automerge`,
+  applied after every package rule, so it overrides a repository's
+  `automerge: false`). The approvals hold only while Renovate is not a bypass
+  actor of the org ruleset. `platformAutomerge` stays off because GitHub's own
+  auto-merge ignores checks that are not required. Regression suite:
+  `python3 .github/tests/test_renovate_automerge.py`. meta's package rules only
+  group dependencies, set release age and schedule, and hold back the releases an
+  atom cannot use. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
