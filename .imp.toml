@@ -1,0 +1,9 @@
+approvals = 5
+
+# The checker ignores .github/** by default; here the workflows are the code.
+[phase]
+ignore = ["docs/**", "*.md"]
+
+[[tests]]
+glob = ".github/tests/test_*.py"
+regex = '^\s+def (test_\w+)\('
