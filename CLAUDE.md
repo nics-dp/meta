@@ -243,6 +243,11 @@ before changing any of these; the mechanism is in the code, the history in
   dependent's range still gates, and an unreadable dry run ignores nothing.
   → the header comment in `.mise/tasks/node/audit`; regression suite
   `python3 .github/tests/test_node_audit.py`.
+- `py:audit` follows the same rule: an advisory pip-audit lists without a fix
+  version is warned and passed to `--ignore-vuln`, an id that has a fix in any
+  package still gates, and an unreadable report ignores nothing. → the header
+  comment in `.mise/tasks/py/audit`; regression suite
+  `python3 .github/tests/test_py_audit.py`.
 - File-mutating lint / format atoms are named `*-fix` and paired with a
   `*-check`; the facade templates define `release-check` as `ci` minus the
   `*-fix` atoms on that basis. → `templates/facades/*.toml`.
