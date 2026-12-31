@@ -131,7 +131,11 @@ jobs:
                       c["survived"] += 1
                   elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
                       problems.append(f"{check}：`{line}`")
-                      remarks.add(problems[-1])
+                      # go:mutate's line for a module whose run broke: nothing in it was judged.
+                      if re.search(r": gremlins exited \d+ without a verdict", line):
+                          c["unjudged"] = True
+                      else:
+                          remarks.add(problems[-1])
                   elif m := re.match(r"== (.+) SKIPPED: (.+)$", line):
                       skipped.append(f"`{m[1]}`：{m[2]}")
                       c["skipped"] += 1

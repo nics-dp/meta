@@ -231,6 +231,11 @@ class QualityReportTests(unittest.TestCase):
         self.assertEqual(self.chat(), "\n⚠️ 沒跑完，結果不完整：Go Mutation、Py CRAP\n• 故意改壞程式，測試卻沒發現：1 處")
         self.assertIn("| Go Mutation | ⚠️ 有檔案沒有結果、存活 0、", body)
 
+    def test_chat_names_a_go_check_whose_tool_broke(self):
+        self.upload("Go Mutation", mutation("UNREADABLE m/a: gremlins exited 2 without a verdict; see the job log"))
+        self.build(("Go Mutation", "failure"))
+        self.assertEqual(self.chat(), "\n⚠️ 沒跑完，結果不完整：Go Mutation")
+
     def test_chat_counts_what_to_look_at(self):
         self.upload("Go CRAP", crap(("Over", "m/a", 10, 0.0, 110.0)))
         self.upload("Go Mutation", mutation("== a.go (exit 3)", "STALE a.go:3 no such mutant", "Total 5 0 0"))
