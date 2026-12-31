@@ -403,6 +403,10 @@ before changing any of these; the mechanism is in the code, the history in
   source branch" step.
 - `auto-release.yml` runs `mise run all` and fails if the tree changed; the
   secret scans run as separate steps after it. → "Run mise run all".
+- meta has its own version number; it does not follow the DCF project's. Release
+  whenever `main` holds something worth a version, such as a finished batch of
+  work or a breaking change to an atom, a workflow input or the preset, without
+  waiting for a DCF release. → `self-release.yml`, run on `main`.
 
 **GitHub Apps and secrets** → `docs/design-notes/github-apps-and-secrets.md`
 
