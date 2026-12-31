@@ -403,6 +403,10 @@ before changing any of these; the mechanism is in the code, the history in
   source branch" step.
 - `auto-release.yml` runs `mise run all` and fails if the tree changed; the
   secret scans run as separate steps after it. → "Run mise run all".
+- meta has its own version number; it does not follow the DCF project's. Release
+  whenever `main` holds something worth a version, such as a finished batch of
+  work or a breaking change to an atom, a workflow input or the preset, without
+  waiting for a DCF release. → `self-release.yml`, run on `main`.
 
 **GitHub Apps and secrets** → `docs/design-notes/github-apps-and-secrets.md`
 
@@ -425,6 +429,10 @@ before changing any of these; the mechanism is in the code, the history in
   modules are disabled (a consumer moves its pin with `GOWORK=off go get
   <module>@<commit>`). → the `description` fields of those `packageRules` in
   `renovate-preset.json`.
+- Consumers pin meta's reusable workflows by commit (`@<sha> # main`). These
+  bumps are the one ordinary update that does not wait on the Dependency
+  Dashboard: the PR opens as soon as `main` moves. → the `meta reusable
+  workflows` rule in `renovate-preset.json`.
 - Renovate coverage of this repository's pins is split: the org preset's mise
   task-header managers see `aqua:`/`github:`/bun pins in the atoms and its
   `hk.pkl` manager the hk `package://` pins (the `Config.pkl` amends and the
@@ -433,7 +441,7 @@ before changing any of these; the mechanism is in the code, the history in
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
   lines and marked workflow inputs, the mise version). The preset keeps every
-  update on the Dependency Dashboard until someone approves it there
+  other update on the Dependency Dashboard until someone approves it there
   (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
   fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
   the approval off, so they open a PR at once, and the preset's
