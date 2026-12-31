@@ -443,7 +443,8 @@ before changing any of these; the mechanism is in the code, the history in
   applied after every package rule, so it overrides a repository's
   `automerge: false`). The approvals hold only while Renovate is not a bypass
   actor of the org ruleset. `platformAutomerge` stays off because GitHub's own
-  auto-merge ignores checks that are not required. Regression suite:
+  auto-merge ignores checks that are not required. `rebaseWhen` is `auto`, so
+  such a PR is updated and tested again whenever its base moves. Regression suite:
   `python3 .github/tests/test_renovate_automerge.py`. meta's package rules only
   group dependencies, set release age and schedule, and hold back the releases an
   atom cannot use. → `renovate.json`,
