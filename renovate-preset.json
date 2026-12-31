@@ -426,7 +426,7 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Open the bump of callers' nics-dp/meta reusable workflow pins (`uses: nics-dp/meta/.github/workflows/<file>.yml@<sha> # main`) as soon as meta's main moves. These are our own workflows, reviewed when they landed on meta, so they skip the approval on the Dependency Dashboard, the release-age wait (the opengrep policy exempts exactly this datasource and package) and the Monday schedule. A branch comment sends the ref to the github-digest datasource. meta's own calls to its reusables stay on @main, so merging a bump here cannot start another one.",
+      "description": "Open the bump of callers' nics-dp/meta reusable workflow pins (`uses: nics-dp/meta/.github/workflows/<file>.yml@<sha> # main`) as soon as meta's main moves. These are our own workflows, so they skip the approval on the Dependency Dashboard, the release-age wait (the opengrep policy exempts exactly this datasource and package) and the Monday schedule. A branch comment sends the ref to the github-digest datasource. meta's own calls to its reusables stay on @main, so merging a bump here cannot start another one.",
       "matchDatasources": [
         "github-digest"
       ],
