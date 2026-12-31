@@ -425,6 +425,10 @@ before changing any of these; the mechanism is in the code, the history in
   modules are disabled (a consumer moves its pin with `GOWORK=off go get
   <module>@<commit>`). → the `description` fields of those `packageRules` in
   `renovate-preset.json`.
+- Consumers pin meta's reusable workflows by commit (`@<sha> # main`). These
+  bumps are the one ordinary update that does not wait on the Dependency
+  Dashboard: the PR opens as soon as `main` moves. → the `meta reusable
+  workflows` rule in `renovate-preset.json`.
 - Renovate coverage of this repository's pins is split: the org preset's mise
   task-header managers see `aqua:`/`github:`/bun pins in the atoms and its
   `hk.pkl` manager the hk `package://` pins (the `Config.pkl` amends and the
