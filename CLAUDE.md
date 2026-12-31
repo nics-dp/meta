@@ -441,7 +441,7 @@ before changing any of these; the mechanism is in the code, the history in
   `renovate.json` carries custom managers for everything else (core tools such
   as shellcheck, zizmor, trivy and grype, `go:` module tools, `go install`
   lines and marked workflow inputs, the mise version). The preset keeps every
-  update on the Dependency Dashboard until someone approves it there
+  other update on the Dependency Dashboard until someone approves it there
   (`dependencyDashboardApproval`); only then does Renovate open a PR. Security
   fixes are exempt on purpose: Renovate's `vulnerabilityAlerts` defaults turn
   the approval off, so they open a PR at once, and the preset's
