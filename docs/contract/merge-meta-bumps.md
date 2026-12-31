@@ -24,7 +24,7 @@ tests: []
 workflow 每小時執行一次，對 App 安裝的每個 repo 檢查開著的 PR。第 1 到 6 條全部成立才合併：
 
 1. PR 由 `renovate[bot]` 開立，來源分支在同一個 repo，目標是預設分支。
-2. 內容只有 meta 的 SHA：和目標分支相比，只有既有檔案裡 `nics-dp/meta/.github/workflows/<檔名>@<SHA>` 的 SHA 不同。多改一個字元，或新增、刪除、改名任何檔案，都不合併。
+2. 內容只有 meta 的 SHA：和目標分支相比，只有 `.github/workflows/` 底下既有的 workflow 檔裡，`uses: nics-dp/meta/.github/workflows/<檔名>@<SHA>` 的 SHA 不同。註解或 script 裡的相同文字不算 `uses`。多改一個字元，或新增、刪除、改名任何檔案，都不合併。
 3. 每一處新的 SHA 都等於 meta `main` 目前最新的 commit。
 4. 檢查都通過：PR 最新的 commit 上，每個 check 與 commit status 都已完成，結果是 success、neutral 或 skipped。重跑只看最後一次：同一個 workflow 由同一種事件觸發的同名 check、同一個 context 的 commit status，只看最新的一筆。不同 workflow 的同名 check 各自都要通過；分不出是不是重跑時，視為不符合。GitHub Actions 回報的 `ci-gate / ci-gate` 和 GitHub Advanced Security 回報的 `CodeQL` 必須存在，而且是 success。
 5. PR 已經跟上目標分支的最新 commit。
