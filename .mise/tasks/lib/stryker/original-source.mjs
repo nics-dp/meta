@@ -6,7 +6,6 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isMainThread } from 'node:worker_threads'
 
 export const INSTRUMENTED = 'stryMutAct_9fa48'
 const PROJECT = resolve('../../../..')
@@ -27,7 +26,8 @@ function forLoader(read) {
 }
 
 const PATCHED = Symbol.for('stryker-original-source')
-if (!isMainThread && !fs[PATCHED]) {
+// Only in a test worker: vitest.config.mjs imports this file too, in the process that runs vitest.
+if (process.env.VITEST_WORKER_ID && !fs[PATCHED]) {
   fs[PATCHED] = true
   // Without this, a first run that reaches no mutant hands Stryker no coverage
   // at all, and it tries every mutant with every test instead of reporting it
