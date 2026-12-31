@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run pip-audit dependency vulnerability check"
+#MISE description="Run pip-audit; gate only advisories with a published fix"
 #MISE hide=true
 #MISE raw=true
 
@@ -7,4 +7,31 @@ set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/py-env"
 
-"${PY_RUNNER_ARR[@]}" pip-audit
+"${PY_RUNNER_ARR[@]}" pip-audit && exit 0
+
+# Same rule as node:audit: an advisory with no published fixed version is not
+# actionable, so it is reported as a warning and ignored; it gates again on its
+# own once upstream publishes a fix. pip-audit ignores by id across packages, so
+# an id that has a fix for any package still gates. If the report cannot be read
+# (network error, format change), nothing is ignored and the audit fails.
+# Regression: .github/tests/test_py_audit.py
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+"${PY_RUNNER_ARR[@]}" pip-audit --format json --output "$report" >/dev/null 2>&1 || true
+
+unfixable=$("${PY_RUNNER_ARR[@]}" python -c '
+import json, sys
+
+with open(sys.argv[1]) as f:
+    vulns = [v for d in json.load(f)["dependencies"] for v in d.get("vulns", [])]
+fixable = {i for v in vulns if v["fix_versions"] for i in (v["id"], *v["aliases"])}
+print(*sorted({v["id"] for v in vulns if not fixable & {v["id"], *v["aliases"]}}), sep="\n")
+' "$report" 2>/dev/null || true)
+[ -n "$unfixable" ] || exit 1
+
+args=()
+for id in $unfixable; do
+  echo "::warning::no published fix for $id, not gating"
+  args+=(--ignore-vuln "$id")
+done
+"${PY_RUNNER_ARR[@]}" pip-audit "${args[@]}"
