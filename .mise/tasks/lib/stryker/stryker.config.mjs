@@ -13,5 +13,11 @@ export default {
   plugins: ['@stryker-mutator/vitest-runner', './target/stryker/vue-macros.mjs', './target/stryker/waiver-comments.mjs'],
   reporters: ['json', 'progress-append-only'],
   tempDirName: 'target/stryker/tmp',
-  vitest: { configFile: '../../vitest.config.mjs', related: process.env.STRYKER_RELATED !== 'false' },
+  vitest: {
+    configFile: '../../vitest.config.mjs',
+    // vitest's own default. In Stryker's, a worker thread, a test that sets process.env.TZ
+    // keeps the old time zone.
+    pool: 'forks',
+    related: process.env.STRYKER_RELATED !== 'false',
+  },
 }

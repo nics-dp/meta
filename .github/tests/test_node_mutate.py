@@ -436,6 +436,17 @@ class RealRunTest(ProjectTest):
         # Another Vue function under a macro's name is not one.
         self.assertIn("KILLED    src/alias.ts:2 + -> -", out)
 
+    def test_a_test_that_sets_the_time_zone(self):
+        self.project(**{
+            "hour.ts": "export const hour = () => new Date(0).getHours() + 1\n",
+            "hour.test.ts": "import { expect, test } from 'vitest'\nimport { hour } from './hour'\n"
+                            "test('hour', () => {\n  process.env.TZ = 'America/New_York'\n"
+                            "  expect(hour()).toBe(20)\n})\n",
+        })
+        code, out, report = self.run_atom("src/hour.ts", QUALITY_MUTATE_MAX_WORKERS="2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("KILLED    src/hour.ts:1 + -> -", out)
+
     def test_a_waiver_does_not_change_the_name_it_quotes(self):
         sources = {
             "a.ts": "export const both = (a: number, b: number) =>\n  a > 1 &&@\n  b > 1\n"
