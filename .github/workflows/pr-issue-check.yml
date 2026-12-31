@@ -154,7 +154,7 @@ jobs:
             {
               echo "## PR Issue Check — skipped"
               echo ""
-              echo "PR 作者是 Bot,不受 linked-issue policy 約束:自動化 PR(dependabot / renovate / submodule bump / nics-dp-bot 等)沒有對應的人工 issue,而讓 bot 自建 tracking issue 只會汙染 Project board。"
+              echo "PR 由自動化帳號開立,所以沒有檢查 linked issue:自動化 PR(dependabot / renovate / submodule bump / nics-dp-bot 等)沒有對應的人工 issue,而讓 bot 自建 tracking issue 只會汙染 Project board。"
             } >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
