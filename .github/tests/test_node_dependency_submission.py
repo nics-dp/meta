@@ -304,6 +304,7 @@ class SubmissionTests(unittest.TestCase):
 
     def test_deduplicated_native_identity_retains_context_edges_and_cross_types(self):
         self.manifest["dependencies"]["shared"] = "1.0.0"
+        self.manifest["dependencies"]["peer"] = "1.0.0"
         self.entries["shared"][2] = {"peerDependencies": {"peer": "*"}}
         self.entries["app/shared"] = copy.deepcopy(self.entries["shared"])
         self.entries["app"][2]["peerDependencies"]["peer"] = "2.0.0"
