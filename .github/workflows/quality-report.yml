@@ -103,6 +103,7 @@ jobs:
           crap = []        # (score, function, namespace, cc, coverage, check)
           survivors = {}   # (check, file) -> [mutation, ...]; two projects may have the same path
           problems = []    # what kept a file or a job from being judged
+          remarks = set()  # those of problems about a waiver or single mutants: the check itself ran
           skipped = []     # files an atom leaves out by design, so not a finding
 
 
@@ -120,7 +121,7 @@ jobs:
           def parse_mutation(text, check, c):
               for line in text.splitlines():
                   if m := re.match(r"== (.+) \(exit (\d+)\)$", line):
-                      c["unjudged"] += m[2] not in ("0", "3")
+                      c["unjudged"] |= m[2] not in ("0", "3")
                       if m[2] == "2":
                           problems.append(f"{check}：`{m[1]}` 基準測試失敗，mutant 沒有執行")
                       elif m[2] not in ("0", "3"):
@@ -130,6 +131,7 @@ jobs:
                       c["survived"] += 1
                   elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
                       problems.append(f"{check}：`{line}`")
+                      remarks.add(problems[-1])
                   elif m := re.match(r"== (.+) SKIPPED: (.+)$", line):
                       skipped.append(f"`{m[1]}`：{m[2]}")
                       c["skipped"] += 1
@@ -166,7 +168,7 @@ jobs:
               elif path:
                   name = job["name"]
               check = re.sub(r" \d+/\d+$", "", name)
-              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, unjudged=0, skipped=0, broken=0))
+              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, unjudged=False, skipped=0, broken=0))
               before = len(crap) + sum(map(len, survivors.values())) + len(problems)
               if text and text.startswith("### CRAP "):
                   parse_crap(text, check, c)
@@ -194,7 +196,7 @@ jobs:
               elif c["mutated"]:
                   parts = [f"存活 {c['survived']}", f"killed {c['killed']}", f"沒有測試走到 {c['uncovered']}"]
                   if c["unjudged"]:
-                      parts.insert(0, f"⚠️ {c['unjudged']} 個檔案沒有結果")
+                      parts.insert(0, "⚠️ 有檔案沒有結果")
                   if c["skipped"]:
                       parts.append(f"跳過 {c['skipped']} 個檔案")
               if c["broken"]:
@@ -250,7 +252,17 @@ jobs:
 
           text = "\n".join(body) + "\n"
           (temp / "quality-issue.md").write_text(text)
-          (temp / "quality-chat.txt").write_text("\n".join(f"• {name}：{t}" for name, t in rows))
+          # The message is for readers who do not know the tools: what to look at and how many.
+          # It names an incomplete check without a count, because an atom may write one line for
+          # a file or for a whole module.
+          incomplete = [name for name, c in sorted(checks.items()) if c["unjudged"] or c["broken"]]
+          chat = [f"⚠️ 沒跑完，結果不完整：{'、'.join(incomplete)}"] if incomplete else []
+          chat += [f"• {label}：{n} {unit}" for label, n, unit in (
+              ("太複雜或測試太少的函式", len(crap), "個"),
+              ("故意改壞程式，測試卻沒發現", sum(map(len, survivors.values())), "處"),
+              ("其他需要看的", len(remarks), "項"),
+          ) if n]
+          (temp / "quality-chat.txt").write_text("\n" + "\n".join(chat) if chat else "：全部通過")
           with open(env["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(text)
           with open(env["GITHUB_OUTPUT"], "a") as f:
@@ -285,17 +297,14 @@ jobs:
         shell: bash
         env:
           WEBHOOK: ${{ secrets.chat_webhook }}
-          FINDINGS: ${{ steps.build.outputs.findings }}
           ISSUE_URL: ${{ steps.issue.outputs.url }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "::warning::chat_webhook is not set; the issue was written but not posted to Google Chat"
             exit 0
           fi
-          state="有 $FINDINGS 項待處理"
-          [ "$FINDINGS" != "0" ] || state="全部通過，issue 已關閉"
-          jq -n --rawfile checks "$RUNNER_TEMP/quality-chat.txt" --arg state "$state" \
+          jq -n --rawfile summary "$RUNNER_TEMP/quality-chat.txt" \
             --arg repo "${GITHUB_REPOSITORY#*/}" --arg issue "$ISSUE_URL" --arg week "$(date -u +%G-W%V)" \
-            '{text: "*\($repo)* 品質掃描：\($state)\n\($checks)\n\($issue)", thread: {threadKey: "quality-scan-\($week)"}}' |
+            '{text: "*\($repo)* 品質掃描\($summary)\n<\($issue)|看完整清單>", thread: {threadKey: "quality-scan-\($week)"}}' |
             curl -fsS --retry 3 -o /dev/null -H 'Content-Type: application/json; charset=UTF-8' --data-binary @- \
               "${WEBHOOK}&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"

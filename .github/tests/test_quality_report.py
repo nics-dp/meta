@@ -219,13 +219,28 @@ class QualityReportTests(unittest.TestCase):
         self.assertEqual(body.count("STALE "), 2)
         self.assertNotIn("只有部分結果", body)
 
-    def test_chat_says_how_many_files_have_no_result(self):
-        self.upload("Node Mutation 0/2", mutation("== a.ts (exit 2)", "== b.ts (exit 2)"))
-        self.upload("Node Mutation 1/2", mutation("== c.ts (exit 1)", "== d.ts (exit 0)", "Total 5 0 0"))
-        findings, _ = self.build(("Node Mutation 0/2", "failure"), ("Node Mutation 1/2", "failure"))
-        self.assertEqual(findings, 3)
-        self.assertEqual((self.tmp / "quality-chat.txt").read_text(),
-                         "• Node Mutation：⚠️ 3 個檔案沒有結果、存活 0、killed 5、沒有測試走到 0")
+    def chat(self):
+        return (self.tmp / "quality-chat.txt").read_text()
+
+    def test_chat_names_the_checks_that_did_not_finish(self):
+        self.upload("Go Mutation 0/2", mutation("== m/a (exit 2)"))
+        self.upload("Go Mutation 1/2", mutation("== m/a (exit 2)"))
+        self.upload("Node Mutation", mutation("== a.ts (exit 3)", "SURVIVED a.ts:1 + -> -", "Total 5 1 0"))
+        self.upload("Py CRAP", None)
+        _, body = self.build(*((n, "failure") for n in ("Go Mutation 0/2", "Go Mutation 1/2", "Node Mutation", "Py CRAP")))
+        self.assertEqual(self.chat(), "\n⚠️ 沒跑完，結果不完整：Go Mutation、Py CRAP\n• 故意改壞程式，測試卻沒發現：1 處")
+        self.assertIn("| Go Mutation | ⚠️ 有檔案沒有結果、存活 0、", body)
+
+    def test_chat_counts_what_to_look_at(self):
+        self.upload("Go CRAP", crap(("Over", "m/a", 10, 0.0, 110.0)))
+        self.upload("Go Mutation", mutation("== a.go (exit 3)", "STALE a.go:3 no such mutant", "Total 5 0 0"))
+        self.build(("Go CRAP", "failure"), ("Go Mutation", "failure"))
+        self.assertEqual(self.chat(), "\n• 太複雜或測試太少的函式：1 個\n• 其他需要看的：1 項")
+
+    def test_chat_of_a_clean_run(self):
+        self.upload("Go Mutation", mutation("== a.go (exit 0)", "Total 5 0 0"))
+        self.build(("Go Mutation", "success"))
+        self.assertEqual(self.chat(), "：全部通過")
 
     def test_skipped_files_are_listed_but_are_not_findings(self):
         self.upload("Go Mutation", mutation("== web/embed.go SKIPPED: package uses //go:embed", "Total 0 0 0 0"))
