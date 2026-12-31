@@ -70,6 +70,13 @@
       ]
     },
     {
+      "description": "go:mutate pins a commit of gremlins' main branch for --shard, which no v0.10 release has",
+      "matchPackageNames": [
+        "github.com/go-gremlins/gremlins"
+      ],
+      "allowedVersions": ">=0.11.0"
+    },
+    {
       "description": "Go analysis tools used by the go:audit / go:dead-code / go:bench-compare atoms and the SARIF workflow open as one PR: deadcode and benchstat ride x/tools and x/perf, whose minor releases can change analysis results or fail on new language features, so the group merges only on a green CI.",
       "groupName": "go analysis tools",
       "matchPackageNames": [
@@ -159,6 +166,19 @@
     },
     {
       "customType": "regex",
+      "description": "Update the Node that node:mutate uses in a project without its own, or with one too old for StrykerJS",
+      "managerFilePatterns": [
+        "/^\\.mise/tasks/node/mutate$/"
+      ],
+      "matchStrings": [
+        "mise exec node@(?<currentValue>\\d+\\.\\d+\\.\\d+) "
+      ],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version",
+      "versioningTemplate": "node"
+    },
+    {
+      "customType": "regex",
       "description": "Update the ShellCheck pins in the mise task lint atoms (iac:shellcheck, iac:arbitre)",
       "managerFilePatterns": [
         "/^\\.mise/tasks/iac/(shellcheck|arbitre)$/"
@@ -240,6 +260,18 @@
     },
     {
       "customType": "regex",
+      "description": "Update the mutmut pin in the py:mutate task, which reads the files mutmut leaves in its mutants directory",
+      "managerFilePatterns": [
+        "/^\\.mise/tasks/py/mutate$/"
+      ],
+      "matchStrings": [
+        "MUTMUT_VERSION=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "mutmut",
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
       "description": "Update the deadcode pin (golang.org/x/tools) in the go:dead-code task",
       "managerFilePatterns": [
         "/^\\.mise/tasks/go/dead-code$/"
@@ -260,6 +292,18 @@
         "#MISE tools=\\{\\\"go:golang\\.org/x/perf/cmd/benchstat\\\"=\\\"(?<currentValue>v\\d+\\.\\d+\\.\\d+(?:-\\d{14}-[0-9a-f]{12})?)\\\"\\}"
       ],
       "depNameTemplate": "golang.org/x/perf",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the gremlins pin in the go:mutate task",
+      "managerFilePatterns": [
+        "/^\\.mise/tasks/go/mutate$/"
+      ],
+      "matchStrings": [
+        "\"go:github\\.com/go-gremlins/gremlins/cmd/gremlins\"=\"(?<currentValue>v[^\"]+)\""
+      ],
+      "depNameTemplate": "github.com/go-gremlins/gremlins",
       "datasourceTemplate": "go"
     },
     {

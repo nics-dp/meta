@@ -86,6 +86,16 @@ on:
         required: false
         type: number
         default: 360
+      free_disk:
+        description: "On a GitHub-hosted runner, remove preinstalled SDKs no task here uses (.NET, Android, GHC, CodeQL bundle) before the task runs; for tasks whose builds fill the runner's disk, such as go:mutate"
+        required: false
+        type: boolean
+        default: false
+      quality_report:
+        description: "Upload the report of a crap or mutate atom as the artifact quality-report-<name>, for quality-report.yml"
+        required: false
+        type: boolean
+        default: false
     secrets:
       ci_read_app_private_key:
         required: false
@@ -146,6 +156,15 @@ jobs:
       HAS_CI_APP: ${{ vars.CI_READ_APP_CLIENT_ID != '' && secrets.ci_read_app_private_key != '' }}
       UNTRUSTED_TRIGGER: ${{ github.event_name == 'pull_request_target' || github.event_name == 'workflow_run' }}
     steps:
+      # Only on a GitHub-hosted runner: the job owns that machine and it is
+      # thrown away afterwards. A self-hosted runner keeps what is removed.
+      - name: Setup | Free runner disk
+        if: ${{ inputs.free_disk && runner.environment == 'github-hosted' && runner.os == 'Linux' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       # Mint a nics-dp-ci-read App token for private module access, but only when this
       # run actually needs private modules. The client-id comes from the CI_READ_APP_CLIENT_ID org variable.
       # An empty repository list would make the token below cover the whole org. The
@@ -335,6 +354,7 @@ jobs:
         # shell metacharacters (;, |, &&), neutralizing injection.
         env:
           TASK: ${{ inputs.task }}
+          QUALITY_REPORT: ${{ inputs.quality_report && format('{0}/quality-report.txt', runner.temp) || '' }}
         run: |
           if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
             echo "::error::Cannot capture task output: RUNNER_TEMP must be non-empty and single-line"
@@ -369,6 +389,8 @@ jobs:
           fi
           # Only this marker proves the stale path was replaced before task execution.
           echo "output_ready=true" >> "$GITHUB_OUTPUT"
+
+          [ -z "$QUALITY_REPORT" ] || rm -f -- "$QUALITY_REPORT"
 
           set +e
           # Split TASK into an argv array so task+args are preserved
@@ -644,6 +666,37 @@ jobs:
             echo "::error::Failed to remove the job-local task output"
             exit "$cleanup_status"
           fi
+
+      # Under always(): a run that failed has findings to hand over. One that hit the
+      # job timeout has no report, as the mutation tools write theirs at the end.
+      # quality-report.yml derives the same name from the job's name.
+      - name: Name quality report
+        id: quality-report
+        if: ${{ always() && inputs.quality_report }}
+        env:
+          NAME: ${{ inputs.name != '' && inputs.name || inputs.task }}
+        run: |
+          # The characters an artifact name or upload-artifact's path glob cannot hold.
+          name="quality-report-${NAME//[][\\\/:*?\"<>|]/-}"
+          # The file carries the job's name too: quality-report.yml unpacks every
+          # artifact into one directory. An empty one is uploaded when the task left
+          # none, so a re-run never leaves the previous attempt's report in place.
+          if [ -f "$RUNNER_TEMP/quality-report.txt" ]; then
+            mv "$RUNNER_TEMP/quality-report.txt" "$RUNNER_TEMP/$name.txt"
+          else
+            : > "$RUNNER_TEMP/$name.txt"
+          fi
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload quality report
+        if: ${{ always() && inputs.quality_report }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.quality-report.outputs.name }}
+          path: ${{ runner.temp }}/${{ steps.quality-report.outputs.name }}.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       - name: Enforce
         if: ${{ always() && (steps.check.outcome != 'success' || steps.revoke.outcome != 'success' || steps.go-cache-sanitize.outcome != 'success' || steps.go-cache-cleanup.outcome != 'success' || steps.go-cache-restore.outcome == 'failure' || steps.go-cache-content.outcome == 'failure' || steps.go-cache-save.outcome == 'failure') }}

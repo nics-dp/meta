@@ -17,7 +17,8 @@ shellcheck_fail() {
 
 index_file="${GIT_CONFIG_GLOBAL%/*}/task-index"
 # Every tracked task file and helper gets the index checks below; Python helpers
-# are then left out of the ShellCheck input because they are not Bash.
+# and the Stryker package of node:mutate are then left out of the ShellCheck
+# input because they are not Bash.
 git ls-files --stage -z -- \
   '.mise/tasks/**' \
   '.github/scripts/github-actions-scanner.sh' >"$index_file"
@@ -47,7 +48,7 @@ for entry in "${entries[@]}"; do
     shellcheck_fail "task path is not a regular non-symlink file: $path"
   [[ -s $path ]] || shellcheck_fail "empty task file: $path"
 
-  if [[ $path == *.py ]]; then
+  if [[ $path == *.py || $path == .mise/tasks/lib/stryker/* ]]; then
     continue
   fi
   paths+=("$path")

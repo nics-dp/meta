@@ -31,15 +31,19 @@ and the polyrepo map before judging blast radius).
   `fetch-config`, `go-env`, `go-mod`, `go-version`, `go-workspace`, `logs`,
   `py-env`, `quality-tools`), plus `imp-check.py`, the Contract checker
   `imp:check` runs, `mutate-waive.py`, the waiver pass of the mutation
-  atoms, and `memory-cap`, the per-run memory cap `go:mutate` puts in front
-  of each test command mutator runs.
+  atoms, `gremlins-sites.py` and `mutmut-sites.py`, which turn a tool's report
+  into the site log that pass reads, `mutmut-settings.py`, which writes
+  mutmut's settings into `py:mutate`'s copy of a `pyproject.toml`,
+  `mutmut-absent/`, which stands in for mutmut where a test starts Python
+  without it, and `stryker/`, the packages and configuration `node:mutate`
+  runs StrykerJS with.
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `auto-release.yml`, `go-release.yml`,
   `image-release.yml`, `sbom-source.yml`, `sbom-image.yml`,
   `codeql-reusable.yml`, `security-sarif.yml`, `dependency-review.yml`,
   `scorecard.yml`, `go-dependency-submission.yml`,
   `node-dependency-submission.yml`, `artifacts-comment.yml`,
-  `pr-issue-check.yml`, `mise-audit.yml`. Meta's own: `ci.yml`, `codeql.yml`,
+  `pr-issue-check.yml`, `mise-audit.yml`, `quality-report.yml`. Meta's own: `ci.yml`, `codeql.yml`,
   the `self-*.yml` callers that dogfood the reusables, and `mise-tools-image.yml` (manual build of
   the private `ghcr.io/nics-dp/mise-tools` image from the atoms' tool pins, whose
   `[tools]` `.github/scripts/mise-tools-toml.py` generates), and
@@ -168,29 +172,15 @@ before changing any of these; the mechanism is in the code, the history in
   `go:dead-code` atom header. → the module docstring of
   `.github/scripts/lib-dead-code.py`; regression suite
   `python3 .github/tests/test_lib_dead_code.py`.
-- `go:crap` / `go:mutate`, `py:crap` / `py:mutate` and `node:crap` /
-  `node:mutate` run crapper and mutator through `uvx` from the default branch of
-  each project (`lib/quality-tools`; neither publishes releases, so nothing is
-  pinned). Each reads coverage
+- `go:crap`, `py:crap` and `node:crap` run crapper through `uvx` from its
+  default branch (`lib/quality-tools`; it publishes no releases, so nothing is
+  pinned); each mutation atom pins its own tool. Each reads coverage
   its own atom writes from the language's test run: Go from go:test's run with
   the -coverpkg rows folded per block (crapper's default `go test ./...` builds
   without the test tags, and an unfolded -coverpkg profile undercounts), plus
   each nested Go module's own `go test ./...` (a tracked go.mod one or two
   levels down, outside vendor/, test/, testdata/), because its files are scored
-  but the root's run cannot reach them; go:mutate judges those files with the
-  nested module's tests run from its directory; `GO_TEST_NESTED=off` opts out.
-  go:mutate judges a file with its package's own tests and the mirrored
-  `test/<package>`; a package with tests of its own also gets each ancestor
-  package's tests, mirror or not, and, when it has no mirror, the nearest
-  `test/<ancestor>` in its place, because a repository may keep a package
-  tree's tests at its top only. Whether a directory holds a test is go list's
-  answer under `GO_TEST_TAGS`, not the presence of a `*_test.go` file, and an
-  ancestor or ancestor-mirror directory mutator's worker cannot build (it
-  embeds, or depends on a package that embeds, on the path from the module
-  root to the mutated package, or it depends on a package under a directory
-  the worker does not link) is left out. Do not
-  narrow this to the package alone: every mutant only those tests kill would
-  be reported as survived.
+  but the root's run cannot reach them; `GO_TEST_NESTED=off` opts out.
   Python from coverage.py over py:test's suite, TypeScript from vitest. Stale reports
   crapper would also read are set aside for the run. A missing coverage package
   fails the atom rather than scoring everything as uncovered. On a pull request
@@ -204,29 +194,75 @@ before changing any of these; the mechanism is in the code, the history in
   a `mutate:equivalent "<mutation>" <reason>` comment naming that mutation; a
   waiver no surviving or killed site matches, or one with no mutation or no
   reason, fails the atom, so the waivers cannot outlive the code they excuse.
-  A waived mutant reported killed is only a notice, because mutator counts a
+  A waived mutant reported killed is only a notice, because every tool counts a
   timed-out test run as a kill. Each quoted mutation waives one site: a line
   with two sites of the same mutation needs it named twice, so a site added
   later is not covered by an older marker. `lib/mutate-waive.py` takes the
   comments from the file's tree-sitter grammar, through uvx with the Python
-  and tree-sitter package pins crapper and mutator get; do not match the
+  and tree-sitter package pins crapper gets; do not match the
   source text line by line: that reads marker text inside a string or a
   template literal as a waiver.
   → `.mise/tasks/lib/quality-tools`, the atom headers; regression suites
   `python3 .github/tests/test_quality_shard.py`,
-  `python3 .github/tests/test_mutate_waivers.py`,
-  `python3 .github/tests/test_go_test_selection.py`.
-- `go:mutate` runs every test run mutator starts (the baseline and each
-  mutant) in a cgroup v2 child of its own capped at `QUALITY_MUTATE_MEMORY_MAX`
-  (`lib/memory-cap`): a mutant whose tests allocate without bound is
-  OOM-killed and counted killed instead of taking the runner down, which a
-  lower `--max-workers` does not prevent. The cap is per run, not per job;
-  only the cgroup writes use root (`sudo -n`), so the test command keeps its
-  user, directory and environment. Where the host cannot cap (macOS, cgroup
-  v1, no passwordless sudo) the runs go uncapped after one notice, never
-  failing the atom. → `quality_memory_cap_setup` in
-  `.mise/tasks/lib/quality-tools`; regression suite
-  `python3 .github/tests/test_mutate_memory_cap.py`.
+  `python3 .github/tests/test_mutate_waivers.py`.
+- `go:mutate` runs gremlins, pinned in its `#MISE tools=` header to a commit of
+  gremlins' main branch because no release has `--shard` yet; `allowedVersions`
+  in `renovate.json` holds the releases without it back. Its shards split
+  mutants, not files, so a file with a `mutate:equivalent` waiver is judged in
+  several shards: each shard lists every mutant once more and leaves the waivers
+  of the others alone.
+  `lib/gremlins-sites.py` names a mutant by its operators (`> -> >=`), which is
+  what a waiver quotes; gremlins has no constant, boolean or `!` mutants, so a
+  waiver that names one is stale. A mutant that runs out of time or over
+  `QUALITY_MUTATE_MEMORY_MAX` is killed, the latter only when gremlins' own run
+  of the same tests without a mutant stayed under; one without a verdict (tests
+  that failed before they reached it) fails the atom as an UNREADABLE line.
+  The coverage run is the baseline and covers the whole project directory, not
+  `GO_TEST_PATHS` and `GO_COVERPKG`: a package left out would have its mutants
+  reported as reached by no test.
+  → the header comment in `.mise/tasks/go/mutate`; regression suite
+  `python3 .github/tests/test_go_mutate.py`.
+- `py:mutate` runs mutmut on a temporary copy of the project: its
+  settings can only come from a `pyproject.toml`. It forks one test run per
+  mutant and counts one that hangs as killed, so do not trade
+  `process_isolation = "forkserver"`, `forkserver_warmup = "none"` or
+  `OMP_NUM_THREADS=1` for speed: forked from a process that has imported JAX, or
+  with OpenMP at its default, synth-core's tests hang or crawl into their
+  timeout and many of its mutants read as killed without a test having failed.
+  mutmut mutates functions and methods only, never module level code or a
+  function under a decorator other than staticmethod and classmethod. Its
+  shards split mutants, not files: one file can hold more work than a job has
+  time for. Every shard makes the same list and takes every nth of it; the
+  mutants of one line that make the same change stay together, because a
+  waiver cannot tell them apart, and a file with a waiver lists the other
+  shards' mutants as ELSEWHERE, so none reads as stale there. mutmut's own
+  `# pragma: no mutate` is no way around a waiver: it names no mutation, needs
+  no reason and never goes stale, so a file that has one fails.
+  → the header comment in `.mise/tasks/py/mutate`, `lib/mutmut-sites.py`;
+  regression suite `python3 .github/tests/test_py_mutate.py`.
+- CRAP and mutation testing run in the consumers' weekly `quality-scan.yml`
+  over the whole codebase (`--all`), not on pull requests. Each job hands its
+  report over through `QUALITY_REPORT` and the `quality_report` input of
+  `mise-task.yml`; `quality-report.yml` turns them into one issue in the
+  caller's repository, updated by every run and closed by a clean one, and then
+  posts the issue to Google Chat. A job without a report counts as a finding,
+  so a shard that crashed or timed out never reads as clean. The consumers own
+  the scan because their logs show source: this repository is public.
+  → the header comment of `quality-report.yml`; regression suite
+  `python3 .github/tests/test_quality_report.py`.
+- `node:mutate` runs StrykerJS and is the one quality atom that
+  reads `.vue` files (their `<script>` blocks). Stryker is installed per run in
+  the consumer's `target/stryker`, never as its dependency, so the vitest
+  runner's `vitest` import resolves to the consumer's own copy: do not add a
+  vitest there. The helpers in `lib/stryker` keep a run from failing or lying:
+  `vue-macros.mjs` leaves Vue's compiler macros alone, `waiver-comments.mjs`
+  keeps a waiver out of the mutant's name it quotes, `original-source.mjs`
+  gives a test that reads a source file as text the uninstrumented one, and
+  `site-log.mjs` counts a mutant whose test run errored as neither killed nor
+  survived but lists it as UNREADABLE, which fails the atom. The atom does not
+  declare Node under `#MISE tools=`: mise would run the tests on that version
+  instead of the one the project pins. → the header comment of `.mise/tasks/node/mutate`; regression suite
+  `python3 .github/tests/test_node_mutate.py`.
 - `imp:check` runs `lib/imp-check.py`, the one copy of the Contract checker:
   consumer repositories keep `.imp.toml` and `docs/contract/` but no checker of
   their own, so a pull request cannot edit the code that judges it. The file
@@ -403,8 +439,8 @@ before changing any of these; the mechanism is in the code, the history in
   `vulnerabilityAlerts.automerge` merges it once its checks pass. Renovate
   applies `vulnerabilityAlerts` after every package rule, so that covers a
   major fix and a repository's `automerge: false` too. No other update
-  automerges. meta's package rules only group dependencies and set release age
-  and schedule. → `renovate.json`,
+  automerges. meta's package rules only group dependencies, set release age and
+  schedule, and hold back the releases an atom cannot use. → `renovate.json`,
   `renovate-preset.json`.
 
 **Meta's own CI** → `docs/design-notes/meta-self-ci.md`
@@ -502,6 +538,7 @@ consumer uses a contract.
 | `security-sarif.yml` / `scorecard.yml`                                                                              | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, otel-bundle, dcf-local-env, dcf-smoke (not dcf-mcp)                                                                                                                                                                                              |
 | `dependency-review.yml`                                                                                             | libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-catalog, dcf-service, dcf-synth, dcf-mcp, otel-bundle, dcf-local-env                                                                                                                                                                                                              |
 | `mise-audit.yml`                                                                                                    | none: no consumer calls it yet                                                                                                                                                                                                                                                                                                               |
+| `quality-report.yml` | none yet: the weekly `quality-scan.yml` of each repository with CRAP and mutation atoms is to call it |
 | `go-dependency-submission.yml` / `node-dependency-submission.yml`                                                   | Go: libdcf, ZenQuery, dcf-platform, dcf-proxy, dcf-access, dcf-service, dcf-synth, otel-bundle. Node: dcf-platform `frontend/`, dcf-access `frontend/`, dcf-catalog `frontend/`                                                                                                                                                              |
 | `configs/*` fetched at atom runtime (`META_CONFIG_BASE`)                                                            | dcf-platform `frontend/` and dcf-catalog `frontend/` set `META_CONFIG_BASE` explicitly to the default; dcf-access `frontend/` relies on the default; dcf-platform `frontend/`, dcf-access `frontend/` and dcf-catalog `frontend/` commit the vitest / vite config and knip config that `node:test` / `node:knip` require                     |
 | `renovate-preset.json` via `github>nics-dp/meta:renovate-preset`                                                    | every consumer above except dcf-mcp, dcf-autoCICD and dcf-cfg-templates, which had no `renovate.json` on `origin/dev`; plus dcf-claude-plugins, which consumes the preset only (no `mise.toml`, no workflow calls)                                                                                                                           |
