@@ -1,6 +1,10 @@
 ---
 id: pr-issue-check-skips-automation
-tests: []
+tests:
+  - test_bot_author_is_skipped
+  - test_machine_account_is_skipped
+  - test_other_authors_are_checked
+  - test_every_later_step_obeys_the_guard
 ---
 
 # `pr-issue-check` 不檢查自動化帳號開的 PR
