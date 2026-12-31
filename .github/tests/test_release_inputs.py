@@ -6,6 +6,7 @@ exercise the shell the runner executes: image-release's "Validate
 dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
 "Validate artifact_prefix" and "Validate readme_path". The path cases need GNU
 `realpath -e` (as on the ubuntu runners) and are skipped without it.
+ImageVersionTagsTest checks which versions image-release's tag rules take.
 ImageTarballTest runs image-release's tarball export against a stand-in `docker`.
 ArtifactsCommentTest compiles artifacts-comment's PREBUILT and BINARY patterns
 as the workflow builds them and checks that they take the prefixes those steps
@@ -245,6 +246,26 @@ class ArtifactsCommentTest(unittest.TestCase):
         for name in ["report-binary-size", "cli_binary-linux-amd64.zip", "sbom"]:
             with self.subTest(name=name):
                 self.assertIsNone(self.binary.search(name))
+
+
+class ImageVersionTagsTest(unittest.TestCase):
+    def test_a_hotfix_version_gets_its_own_and_the_floating_tags(self):
+        text = (WORKFLOWS / "image-release.yml").read_text()
+        exact = re.search(r"type=match,pattern=([^,]+),", text)
+        self.assertIsNotNone(exact, "no rule tags a version that is not semver")
+        floating = re.findall(
+            r"type=semver,pattern=(v\{\{major\}\}\S*?),match=([^,]+),", text
+        )
+        self.assertEqual(
+            [pattern for pattern, _ in floating],
+            ["v{{major}}.{{minor}}", "v{{major}}"],
+        )
+        for version in ("v0.3.3", "v0.3.3.1"):
+            with self.subTest(version=version):
+                self.assertEqual(re.search(exact[1], version)[0], version)
+                for _, match in floating:
+                    self.assertEqual(re.search(match, version)[1], "v0.3.3")
+        self.assertIsNone(re.search(exact[1], "v0.4.0-rc.1"))
 
 
 class ImageTarballTest(unittest.TestCase):

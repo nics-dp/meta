@@ -893,6 +893,9 @@ jobs:
           echo "tag=${san}" >> "$GITHUB_OUTPUT"
 
       - name: Extract metadata (tags, labels)
+        # A hotfix version (v0.3.3.1, accepted by auto-release.yml) is no semver, so
+        # type=semver alone gives it no tag at all: type=match adds its own tag, and
+        # match= lets v0.3, v0 and latest follow it as they follow a patch release.
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -901,9 +904,10 @@ jobs:
             ${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=${{ steps.snaptag.outputs.tag }},enable=${{ inputs.snapshot }}
+            type=match,pattern=^v\d+\.\d+\.\d+(\.\d+)?$,priority=1000,enable=${{ !inputs.snapshot }}
             type=semver,pattern=v{{version}},enable=${{ !inputs.snapshot }}
-            type=semver,pattern=v{{major}}.{{minor}},enable=${{ !inputs.snapshot }}
-            type=semver,pattern=v{{major}},enable=${{ !inputs.snapshot }}
+            type=semver,pattern=v{{major}}.{{minor}},match=^(v\d+\.\d+\.\d+)(\.\d+)?$,enable=${{ !inputs.snapshot }}
+            type=semver,pattern=v{{major}},match=^(v\d+\.\d+\.\d+)(\.\d+)?$,enable=${{ !inputs.snapshot }}
             type=ref,event=branch,enable=${{ !inputs.snapshot }}
             type=ref,event=pr,enable=${{ !inputs.snapshot }}
           flavor: |
