@@ -1,6 +1,10 @@
 ---
 id: renovate-automerge-after-approvals
-tests: []
+tests:
+  - test_listed_repositories_automerge_every_update
+  - test_other_repositories_automerge_only_security_fixes
+  - test_failing_checks_block_the_merge
+  - test_merges_with_a_merge_commit
 ---
 
 # Renovate 在 ruleset 要求的核准湊滿、check 全過後，自己合併 PR
