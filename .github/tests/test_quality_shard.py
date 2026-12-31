@@ -3,11 +3,11 @@
 Run with: python3 .github/tests/test_quality_shard.py
 The go: cases need a go toolchain on PATH (the atoms write real coverage with
 `go test`) and are skipped without one. A stub uvx stands in for crapper and
-mutator and records each call, so the cases check which files reach the tool
-without downloading either. For py: a stub PY_RUNNER passes the coverage
-import check, runs any other `python` through this interpreter and skips the
-coverage run; for node: a stub bunx writes the
-LCOV report vitest would.
+records each call, so the cases check which files reach the tool without
+downloading it. For py: a stub PY_RUNNER runs `python` through this
+interpreter, skips the coverage run and stands in for mutmut; for node: a stub
+bunx writes the LCOV report vitest would, and a stub bun installs a Stryker that
+records its files and finds no mutant.
 
 lib/quality-tools: a shard spec is k/n with 0 <= k < n, anything else is an
 error; the shards of one n are disjoint, cover every file once (a repeated
@@ -41,22 +41,41 @@ FLAG = '#USAGE flag "--shard <shard>"'
 
 # One line per call: the tool, then its arguments, separated by \x1f.
 UVX = """#!/usr/bin/env bash
-while [ "$#" -gt 0 ] && [ "$1" != mutator ] && [ "$1" != crapper ]; do shift; done
+while [ "$#" -gt 0 ] && [ "$1" != crapper ]; do shift; done
 { printf '%s' "$1"; shift; printf '\\x1f%s' "$@"; printf '\\n'; } >> "$STUB_UVX_LOG"
-last=${!#}
-if [ -n "${STUB_SURVIVE:-}" ] && [ "$last" = "$STUB_SURVIVE" ]; then
-  echo "SURVIVED $last:1"
-  echo "Total: 1"
-  exit 3
-fi
 echo "Total: 0"
 """
 PY_RUNNER = """#!/usr/bin/env bash
 [ "$*" = "python -c import coverage" ] && exit 0
 case "$1" in
   python) shift; exec "$STUB_PYTHON" "$@" ;;
-  *) exit 0 ;;
+  coverage) [ "$2" != lcov ] || : > "${!#}" ;;
+  --with) shift 6; exec "$STUB_PYTHON" -c "$STUB_MUTMUT" "$@" ;;
 esac
+"""
+# In place of mutmut: makes one mutant of each file, stops when none of them is
+# asked for by name, and records the files whose mutant it tests, killed unless
+# the case wants it to survive.
+MUTMUT = """import json, os, sys, tomllib
+from pathlib import Path
+project = Path(sys.argv[1])
+settings = tomllib.loads((project / "pyproject.toml").read_text())["tool"]["mutmut"]
+mutant = lambda name: name.removesuffix(".py").replace("/", ".") + ".x_f__mutmut_1"
+asked = sys.argv[2:]
+tested = [n for n in settings["only_mutate"] if not asked or mutant(n) in asked]
+for name in settings["only_mutate"]:
+    if name in tested:
+        with open(os.environ["STUB_UVX_LOG"], "a") as f:
+            f.write(f"mutmut\\x1f{name}\\n")
+    at = project / settings["mutants_dir"] / name
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.write_text("def x_f__mutmut_orig():\\n    return 1\\ndef x_f__mutmut_1():\\n    return 2\\n")
+    Path(f"{at}.spans").write_text(json.dumps({"spans": {"x_f__mutmut_orig": [1, 2], "x_f__mutmut_1": [3, 4]}}))
+    status = None if name not in tested else 0 if name == os.environ.get("STUB_SURVIVE") else 1
+    Path(f"{at}.meta").write_text(json.dumps(
+        {"exit_code_by_key": {mutant(name): status}, "source_span_by_key": {mutant(name): [2, 11, 2, 12]}}))
+if not tested:
+    sys.exit("Filtered for specific mutants, but nothing matches")
 """
 BUNX = """#!/usr/bin/env bash
 for a in "$@"; do
@@ -64,6 +83,17 @@ for a in "$@"; do
     --coverage.reportsDirectory=*) d=${a#*=}; mkdir -p "$d"; echo "TN:" > "$d/lcov.info" ;;
   esac
 done
+"""
+BUN = """#!/usr/bin/env bash
+while [ "$1" != --cwd ]; do shift; done
+mkdir -p "$2/node_modules/@stryker-mutator/core/bin"
+cat > "$2/node_modules/@stryker-mutator/core/bin/stryker.js" <<'JS'
+const fs = require('fs')
+const files = process.env.STRYKER_FILES.split('\\n')
+for (const file of files) fs.appendFileSync(process.env.STUB_UVX_LOG, `stryker\\x1f${file}\\n`)
+fs.writeFileSync('target/stryker/mutation.json', '{"files":{}}')
+console.log(`Found ${files.length} of 9 file(s) to be mutated.`)
+JS
 """
 
 
@@ -150,7 +180,7 @@ class AtomShardTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name).resolve()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name, body in [("uvx", UVX), ("bunx", BUNX), ("py-runner", PY_RUNNER)]:
+        for name, body in [("uvx", UVX), ("bunx", BUNX), ("bun", BUN), ("py-runner", PY_RUNNER)]:
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.log = self.tmp / "uvx.log"
@@ -180,13 +210,13 @@ class AtomShardTest(unittest.TestCase):
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             STUB_UVX_LOG=str(self.log),
             STUB_PYTHON=sys.executable,
+            STUB_MUTMUT=MUTMUT,
             PY_RUNNER=str(self.bin / "py-runner"),
             GITHUB_STEP_SUMMARY=str(self.summary),
             GOWORK="off",
             GOFLAGS="",
-            # Preset revisions skip quality_resolve_heads' network lookup.
+            # A preset revision skips quality_resolve_crapper's network lookup.
             QUALITY_CRAPPER_REV="0" * 40,
-            QUALITY_MUTATOR_REV="0" * 40,
         )
         env.update(extra)
         result = subprocess.run(
@@ -202,7 +232,7 @@ class AtomShardTest(unittest.TestCase):
         return [line.split("\x1f") for line in self.log.read_text().splitlines()]
 
     def mutated(self):
-        return [c[-1] for c in self.calls() if c[0] == "mutator"]
+        return [c[-1] for c in self.calls() if c[0] in ("mutmut", "stryker")]
 
     def scored(self):
         out = []
@@ -228,23 +258,6 @@ class AtomShardTest(unittest.TestCase):
         return files
 
     @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
-    def test_go_mutate_hands_mutator_its_share(self):
-        files = self.go_module(["internal/c", "internal/a", "internal/b"])
-        self.run_atom("go/mutate", usage_files=" ".join(files), usage_shard="1/2")
-        self.assertEqual(self.mutated(), ["internal/b/b.go"])
-        self.assertIn("Mutation testing (shard 1/2)", self.summary.read_text())
-        self.assertTrue((self.repo / "target/coverage/go/coverage.out").is_file(),
-                        "a shard still writes the whole module's coverage")
-
-    @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
-    def test_go_mutate_empty_shard_passes_without_tests(self):
-        files = self.go_module(["internal/a"])
-        r = self.run_atom("go/mutate", usage_files=" ".join(files), usage_shard="1/2")
-        self.assertIn("shard 1/2 has no Go source file to mutate", r.stdout)
-        self.assertEqual(self.calls(), [])
-        self.assertFalse((self.repo / "target/coverage/go").exists(), "no coverage run")
-
-    @unittest.skipUnless(HAVE_GO, "go toolchain not on PATH")
     def test_go_crap_scores_its_share_of_every_file(self):
         self.go_module(["internal/c", "internal/a", "internal/b"])
         self.run_atom("go/crap", usage_all="true", usage_shard="0/2")
@@ -266,11 +279,12 @@ class AtomShardTest(unittest.TestCase):
         files = ["pkg/c.py", "pkg/a.py", "pkg/b.py", "pkg/d.py"]
         for f in files:
             self.write(f, "def f():\n    return 1\n")
+        self.write("pyproject.toml", "[project]\nname = 'x'\n")
         self.write("tests/test_a.py", "from pkg import a\n\n\ndef test_a():\n    assert a.f() == 1\n")
         self.track()
         return files
 
-    def test_py_mutate_hands_mutator_its_share(self):
+    def test_py_mutate_hands_mutmut_its_share(self):
         files = self.py_project()
         self.run_atom("py/mutate", usage_files=" ".join(files), usage_shard="2/3")
         self.assertEqual(self.mutated(), ["pkg/c.py"])
@@ -280,7 +294,7 @@ class AtomShardTest(unittest.TestCase):
 
     def test_py_mutate_survivor_fails_only_its_shard(self):
         files = self.py_project()
-        # sorted: a b c d; 0/2 takes a and c, 1/2 takes b and d.
+        # One mutant each, in the order a b c d: 0/2 takes a and c, 1/2 b and d.
         r0 = self.run_atom("py/mutate", expect=1, usage_files=" ".join(files),
                            usage_shard="0/2", STUB_SURVIVE="pkg/c.py")
         self.assertIn("surviving mutants", r0.stderr)
@@ -294,16 +308,13 @@ class AtomShardTest(unittest.TestCase):
         self.run_atom("py/crap", usage_all="true", usage_shard="1/2")
         self.assertEqual(self.scored(), ["pkg/b.py", "pkg/d.py"])
 
-    def test_py_empty_shards_pass_without_tests(self):
+    def test_py_crap_empty_shard_passes_without_tests(self):
         self.write("pkg/a.py", "def f():\n    return 1\n")
         self.track()
-        for atom, extra, word in [("py/mutate", {"usage_files": "pkg/a.py"}, "mutate"),
-                                  ("py/crap", {"usage_all": "true"}, "score")]:
-            with self.subTest(atom=atom):
-                r = self.run_atom(atom, usage_shard="1/2", **extra)
-                self.assertIn(f"shard 1/2 has no Python source file to {word}", r.stdout)
-                self.assertEqual(self.calls(), [])
-                self.assertFalse((self.repo / "target/coverage/python").exists())
+        r = self.run_atom("py/crap", usage_all="true", usage_shard="1/2")
+        self.assertIn("shard 1/2 has no Python source file to score", r.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.repo / "target/coverage/python").exists())
 
     # --- TypeScript ---------------------------------------------------------
 
@@ -315,13 +326,22 @@ class AtomShardTest(unittest.TestCase):
         self.track()
         return files
 
-    def test_node_mutate_hands_mutator_its_share(self):
+    def test_node_mutate_hands_stryker_its_share(self):
         files = self.node_project()
         self.run_atom("node/mutate", usage_files=" ".join(files), usage_shard="0/2")
         self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
         self.assertIn("Mutation testing (shard 0/2)", self.summary.read_text())
-        self.assertTrue((self.repo / "target/coverage/typescript/lcov.info").is_file(),
-                        "a shard still writes the whole package's coverage")
+
+    def test_node_mutate_and_crap_list_different_files(self):
+        self.node_project()
+        self.write("src/D.vue", "<script></script>\n")
+        self.write("src/codes.generated.ts", "export const CODES = {}\n")
+        self.track()
+        self.run_atom("node/mutate", usage_all="true")
+        self.assertEqual(sorted(self.mutated()), ["src/D.vue", "src/a.ts", "src/b.ts", "src/c.ts"])
+        self.run_atom("node/crap", usage_all="true")
+        self.assertNotIn("src/D.vue", self.scored())
+        self.assertIn("src/codes.generated.ts", self.scored())
 
     def test_node_crap_scores_its_share(self):
         self.node_project()
@@ -330,15 +350,28 @@ class AtomShardTest(unittest.TestCase):
 
     def test_node_empty_shards_pass_without_tests(self):
         self.node_project()
-        for atom, extra, word in [("node/mutate", {"usage_files": "src/a.ts"}, "mutate"),
-                                  ("node/crap", {"usage_all": "true"}, "score")]:
+        for atom, extra, none in [
+            ("node/mutate", {"usage_files": "src/a.ts"}, "no TypeScript/JavaScript or Vue source file to mutate"),
+            ("node/crap", {"usage_all": "true"}, "no TypeScript/JavaScript source file to score"),
+        ]:
             with self.subTest(atom=atom):
                 r = self.run_atom(atom, usage_shard="4/5", **extra)
-                self.assertIn(f"shard 4/5 has no TypeScript/JavaScript source file to {word}", r.stdout)
+                self.assertIn(f"shard 4/5 has {none}", r.stdout)
                 self.assertEqual(self.calls(), [])
                 self.assertFalse((self.repo / "target/coverage/typescript").exists())
 
     # --- Every atom ---------------------------------------------------------
+
+    def test_all_lists_every_source_file_on_a_pull_request_too(self):
+        # The missing base ref makes any use of quality_base_ref fail the atom.
+        pr = {"usage_all": "true", "usage_shard": "0/2", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "gone"}
+        self.py_project()
+        self.run_atom("py/mutate", **pr)
+        self.assertEqual(self.mutated(), ["pkg/a.py", "pkg/c.py"])
+        self.log.unlink()
+        self.node_project()
+        self.run_atom("node/mutate", **pr)
+        self.assertEqual(self.mutated(), ["src/a.ts", "src/c.ts"])
 
     def test_every_atom_declares_the_flag(self):
         # The cases above set usage_shard directly; mise sets it only for a

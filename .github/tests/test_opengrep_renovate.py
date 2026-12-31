@@ -32,6 +32,10 @@ def task_info(name):
     )
 
 
+def rule_name(rule):
+    return rule.get("groupName") or rule["matchPackageNames"][0]
+
+
 class OpenGrepRenovateTests(unittest.TestCase):
     def test_meta_policy_and_remaining_baseline(self):
         task = task_info("ci:meta-semgrep")
@@ -57,7 +61,8 @@ class OpenGrepRenovateTests(unittest.TestCase):
         self.assertEqual(preset["minimumReleaseAge"], "7 days")
         inherited = [r for r in config["packageRules"] if "minimumReleaseAge" not in r]
         self.assertEqual(
-            {r["groupName"] for r in inherited}, {"go analysis tools", "parlay pins"}
+            {rule_name(r) for r in inherited},
+            {"go analysis tools", "parlay pins", "github.com/go-gremlins/gremlins"},
         )
         self.assertTrue(all("minimumReleaseAge" not in r for r in inherited))
 
@@ -303,10 +308,10 @@ class OpenGrepRenovateTests(unittest.TestCase):
                 for age in ("3 days", "2 days", False):
                     changed = copy.deepcopy(config)
                     for entry in changed["packageRules"]:
-                        if entry.get("groupName") == rule["groupName"]:
+                        if entry == rule:
                             entry["minimumReleaseAge"] = age
                     add(
-                        f"override-{rule['groupName']}-{age}/renovate.json",
+                        f"override-{rule_name(rule).replace('/', '-')}-{age}/renovate.json",
                         changed,
                         () if age == "3 days" else (AGE,),
                     )

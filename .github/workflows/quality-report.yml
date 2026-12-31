@@ -1,0 +1,298 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Quality Report
+
+# Turns the CRAP and mutation jobs of the calling run into one issue in the
+# caller's repository, then posts that issue to Google Chat.
+#
+# It reads the quality-report-* artifacts that mise-task.yml uploads under
+# `quality_report: true`, and the run's job list, so a job that left no report
+# (a crash, a failing coverage run) is reported instead of read as clean. The
+# calling run therefore holds scan jobs only, each with a `name` of its own. Every
+# run rewrites the same open issue; a run with nothing to report closes it. A
+# clean run with no open issue writes and posts nothing.
+#
+# Caller example (.github/workflows/quality-scan.yml in a consumer repo):
+#   on:
+#     schedule:
+#       - cron: "17 16 * * 4"
+#     workflow_dispatch:
+#   jobs:
+#     crap:
+#       uses: nics-dp/meta/.github/workflows/mise-task.yml@main
+#       with:
+#         name: Go CRAP
+#         task: go:crap --all
+#         quality_report: true
+#     mutation:
+#       ...                              # go:mutate --all --shard k/n
+#     report:
+#       if: ${{ !cancelled() }}
+#       needs: [crap, mutation]
+#       permissions:
+#         actions: read
+#         issues: write
+#       uses: nics-dp/meta/.github/workflows/quality-report.yml@main
+#       secrets:
+#         chat_webhook: ${{ secrets.QUALITY_CHAT_WEBHOOK }}
+
+on:
+  workflow_call:
+    secrets:
+      chat_webhook:
+        required: false
+        description: "Incoming webhook URL of the Google Chat space; without it the issue is written and nothing is posted"
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A scan started by hand next to the scheduled one must not open a second issue.
+    concurrency:
+      group: quality-report-issue
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch quality reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quality-report-*
+          path: ${{ runner.temp }}/quality-reports
+          # Without this the action makes a directory per artifact, but not when only one matches.
+          merge-multiple: true
+
+      - name: Build report
+        id: build
+        shell: python3 -I {0}
+        run: |
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          env = os.environ
+          temp = Path(env["RUNNER_TEMP"])
+          run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+          # GitHub rejects an issue body over 65536 characters.
+          BODY_LIMIT = 60000
+
+          pages = json.loads(subprocess.run(
+              ["gh", "api", "--paginate", "--slurp",
+               f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100"],
+              check=True, capture_output=True, text=True).stdout)
+          # A skipped one stays in: it scanned nothing, so it must not read as clean.
+          listed = [j for p in pages for j in p["jobs"]]
+          jobs = [j for j in listed if j["status"] == "completed"]
+          # Every job this one needs has completed, so the only one still running is this
+          # one. A scan the caller's `needs` leaves out would be missing from the issue,
+          # which could then close as clean.
+          if not jobs or len(listed) - len(jobs) > 1:
+              unfinished = "、".join(j["name"] for j in listed if j["status"] != "completed")
+              sys.exit(f"::error::the report job must need every scan job; not completed: {unfinished}")
+
+          # crapper's metrics file, which quality_crap_score appends to the table: the
+          # table rounds to one decimal, so a score just over the threshold reads as equal.
+          CRAP_ENTRY = re.compile(
+              r'^\s*\{:name "((?:[^"\\]|\\.)*)", :namespace "((?:[^"\\]|\\.)*)", '
+              r':complexity (\d+), :coverage (nil|[\d.]+), :crap ([\d.]+)\}$')
+          checks = {}      # check name without its shard -> counters
+          crap = []        # (score, function, namespace, cc, coverage, check)
+          survivors = {}   # (check, file) -> [mutation, ...]; two projects may have the same path
+          problems = []    # what kept a file or a job from being judged
+          skipped = []     # files an atom leaves out by design, so not a finding
+
+
+          def parse_crap(text, check, c):
+              threshold = float(re.match(r"### CRAP \(threshold (\d+)", text)[1])
+              c["threshold"] = f"{threshold:g}"
+              for line in text.splitlines():
+                  m = CRAP_ENTRY.match(line)
+                  if m and float(m[5]) > threshold:
+                      coverage = "N/A" if m[4] == "nil" else f"{float(m[4]):.1f}%"
+                      crap.append((float(m[5]), m[1], m[2], m[3], coverage, check))
+                      c["over"] += 1
+
+
+          def parse_mutation(text, check, c):
+              for line in text.splitlines():
+                  if m := re.match(r"== (.+) \(exit (\d+)\)$", line):
+                      if m[2] == "2":
+                          problems.append(f"{check}：`{m[1]}` 基準測試失敗，mutant 沒有執行")
+                      elif m[2] not in ("0", "3"):
+                          problems.append(f"{check}：`{m[1]}` 的 mutation 測試以 exit {m[2]} 結束")
+                  elif m := re.match(r"SURVIVED\s+(.+?):(\d+)\s+(.+)$", line):
+                      survivors.setdefault((check, m[1]), []).append(f"`:{m[2]}` `{m[3]}`")
+                      c["survived"] += 1
+                  elif line.startswith(("SURVIVED ", "STALE ", "MALFORMED ", "UNREADABLE ")):
+                      problems.append(f"{check}：`{line}`")
+                  elif m := re.match(r"== (.+) SKIPPED: (.+)$", line):
+                      skipped.append(f"`{m[1]}`：{m[2]}")
+                      c["skipped"] += 1
+                  # A function may be called Total too; its next column is a namespace.
+                  elif m := re.match(r"Total\s+(\d+)\s+\d+\s+(\d+)\b", line):
+                      c["killed"] += int(m[1])
+                      c["uncovered"] += int(m[2])
+
+
+          def find_report(job_name):
+              # A called job shows as "<caller's job name> / <name>", and either may hold " / ".
+              parts = job_name.split(" / ")
+              for i in range(1, len(parts)):
+                  name = " / ".join(parts[i:])
+                  safe = re.sub(r'[\[\]\\/:*?"<>|]', "-", name)
+                  path = temp / "quality-reports" / f"quality-report-{safe}.txt"
+                  if path.is_file():
+                      return i, name, path
+              return 0, parts[-1], None
+
+
+          # A job that uploaded nothing can match the report of another job whose name ends
+          # the same. The report goes to the job with the shortest caller's part; between
+          # equals its owner is unknown, and none of them gets it.
+          found_reports = [find_report(j["name"]) for j in jobs]
+          claims = {}
+          for i, _, path in found_reports:
+              claims.setdefault(path, []).append(i)
+
+          for job, (i, name, path) in zip(jobs, found_reports):
+              text = None
+              if path and i == min(claims[path]) and claims[path].count(i) == 1:
+                  text = path.read_text(errors="replace")
+              elif path:
+                  name = job["name"]
+              check = re.sub(r" \d+/\d+$", "", name)
+              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, skipped=0, broken=0))
+              before = len(crap) + sum(map(len, survivors.values())) + len(problems)
+              if text and text.startswith("### CRAP "):
+                  parse_crap(text, check, c)
+              elif text:
+                  c["mutated"] = True
+                  parse_mutation(text, check, c)
+              found = len(crap) + sum(map(len, survivors.values())) + len(problems) - before
+              # A finished report starts with its title. A shard may hold no file, so a job
+              # that succeeded with an empty report is clean.
+              if text is None or (job["conclusion"] != "success" and not (text.startswith("### ") and found)):
+                  c["broken"] += 1
+                  state = "只有部分結果" if text else "沒有結果"
+                  problems.append(f"[{name}]({job['html_url']})：{job['conclusion']}，{state}")
+
+          # Every shard of a Go scan reads every waiver, so each reports a stale one. The
+          # check's name in the text keeps two projects with the same path apart.
+          problems = list(dict.fromkeys(problems))
+          findings = len(crap) + sum(map(len, survivors.values())) + len(problems)
+
+
+          def result(c):
+              parts = []
+              if c["threshold"]:
+                  parts = [f"{c['over']} 個函式超過 {c['threshold']}"]
+              elif c["mutated"]:
+                  parts = [f"存活 {c['survived']}", f"killed {c['killed']}", f"沒有測試走到 {c['uncovered']}"]
+                  if c["skipped"]:
+                      parts.append(f"跳過 {c['skipped']} 個檔案")
+              if c["broken"]:
+                  parts.append(f"{c['broken']} 個 job 沒跑完")
+              return "、".join(parts) or "沒有檔案"
+
+
+          rows = [(name, result(c)) for name, c in sorted(checks.items())]
+          body = [
+              f"由 `{env['GITHUB_WORKFLOW']}` 掃描整個 codebase 後自動更新，全部通過時自動關閉。",
+              "",
+              f"最近一次：[run {env['GITHUB_RUN_ID']}]({run_url})，commit {env['GITHUB_SHA']}。",
+              "",
+              "| 檢查 | 結果 |",
+              "|---|---|",
+              *(f"| {name} | {text} |" for name, text in rows),
+          ]
+          details = []
+          if problems:
+              details += ["", "## 沒有判定的部分", "", *(f"- {p}" for p in problems)]
+          if crap:
+              details += ["", "## CRAP 超過門檻的函式", "", "| CRAP | 函式 | 位置 | CC | 覆蓋率 | 檢查 |", "|---|---|---|---|---|---|"]
+              details += [f"| {s:g} | `{f}` | `{ns}` | {cc} | {cov} | {check} |" for s, f, ns, cc, cov, check in sorted(crap, reverse=True)]
+          skipped_section = []
+          if skipped:
+              skipped_section = ["", "## 跳過的檔案", "", "沒有跑 mutation testing，不算待處理項目。", "", *(f"- {s}" for s in sorted(skipped))]
+          if survivors:
+              files = sorted(survivors.items(), key=lambda i: (i[0][0], -len(i[1]), i[0][1]))
+              counts = [f"- `{f}`（{len(m)}）" for (_, f), m in files]
+              headings = {check: ["", f"### {check}", ""] for (check, _), _ in files}
+              note = f"只有數量的檔案放不進 issue，mutant 見 [run]({run_url}) 各 job 的 summary。"
+              # Every file keeps at least its count; the mutants fill the room that leaves.
+              room = BODY_LIMIT - sum(len(line) + 1 for line in [*body, *details, *skipped_section, *counts, *sum(headings.values(), []), "", "## 存活的 mutant", "", note])
+              listed, cut = [], False
+              for count, ((check, _), m) in zip(counts, files):
+                  listed += headings.pop(check, [])
+                  mutants = f"：{'、'.join(m)}"
+                  fits = len(mutants) <= room
+                  if fits:
+                      room -= len(mutants)
+                  else:
+                      cut = True
+                  listed.append(count + mutants if fits else count)
+              details += ["", "## 存活的 mutant", *(["", note] if cut else []), *listed]
+          details += skipped_section
+          size = sum(len(line) + 1 for line in body)
+          for i, line in enumerate(details):
+              size += len(line) + 1
+              if size > BODY_LIMIT:
+                  body += ["", f"內容超過 issue 長度上限，其餘 {len(details) - i} 行見 [run]({run_url}) 各 job 的 summary。"]
+                  break
+              body.append(line)
+
+          text = "\n".join(body) + "\n"
+          (temp / "quality-issue.md").write_text(text)
+          (temp / "quality-chat.txt").write_text("\n".join(f"• {name}：{t}" for name, t in rows))
+          with open(env["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(text)
+          with open(env["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"findings={findings}\n")
+
+      - name: Open, update or close the issue
+        id: issue
+        shell: bash
+        env:
+          FINDINGS: ${{ steps.build.outputs.findings }}
+          TITLE: "品質掃描：CRAP 與 mutation testing"
+        run: |
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+            --search "\"$TITLE\" in:title" --json number,title,url --jq '[.[] | select(.title == env.TITLE)][0].url // ""')"
+          if [ "$FINDINGS" != "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --body-file "$RUNNER_TEMP/quality-issue.md"
+              url="$existing"
+            else
+              url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/quality-issue.md")"
+            fi
+          else
+            [ -z "$existing" ] || gh issue close "$existing" --comment "最新一次掃描全部通過。"
+            url="$existing"
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # The issue comes first: the message only links to it. One thread per week
+      # holds the messages of every repository.
+      - name: Post the issue to Google Chat
+        if: ${{ steps.issue.outputs.url != '' }}
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.chat_webhook }}
+          FINDINGS: ${{ steps.build.outputs.findings }}
+          ISSUE_URL: ${{ steps.issue.outputs.url }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::chat_webhook is not set; the issue was written but not posted to Google Chat"
+            exit 0
+          fi
+          state="有 $FINDINGS 項待處理"
+          [ "$FINDINGS" != "0" ] || state="全部通過，issue 已關閉"
+          jq -n --rawfile checks "$RUNNER_TEMP/quality-chat.txt" --arg state "$state" \
+            --arg repo "${GITHUB_REPOSITORY#*/}" --arg issue "$ISSUE_URL" --arg week "$(date -u +%G-W%V)" \
+            '{text: "*\($repo)* 品質掃描：\($state)\n\($checks)\n\($issue)", thread: {threadKey: "quality-scan-\($week)"}}' |
+            curl -fsS --retry 3 -o /dev/null -H 'Content-Type: application/json; charset=UTF-8' --data-binary @- \
+              "${WEBHOOK}&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
