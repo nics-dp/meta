@@ -11,7 +11,7 @@ rules:
       - image-release.yml:236
       - lib-dead-code.yml:56
       - license-inventory.yml:47
-      - pr-issue-check.yml:249
+      - pr-issue-check.yml:252
       - sbom-source.yml:64
       - security-sarif.yml:155
   unpinned-uses:

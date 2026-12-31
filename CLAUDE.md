@@ -382,7 +382,8 @@ before changing any of these; the mechanism is in the code, the history in
   step.
 - `pr-issue-check.yml` enforces only PRs whose base equals `enforce_base`
   (default `dev`); other bases, fork PRs and Bot-authored PRs
-  (`pull_request.user.type == "Bot"`) pass with a skip summary — closing
+  (`pull_request.user.type == "Bot"`, or the machine account `nics-dp-bot`,
+  which GitHub reports as a `User`) pass with a skip summary — closing
   keywords register only on the default branch, forks cannot mint the App
   token, and automation PRs have no human issue behind them. The
   closing-reference lookup uses `GITHUB_TOKEN`; the Project field lookup uses
