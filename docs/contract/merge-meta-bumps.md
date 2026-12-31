@@ -28,7 +28,7 @@ workflow 每小時執行一次，對 App 安裝的每個 repo 檢查開著的 PR
 3. 每一處新的 SHA 都等於 meta `main` 目前最新的 commit。
 4. 檢查都通過：PR 最新的 commit 上，每個 check 與 commit status 都已完成，結果是 success、neutral 或 skipped。同一個 App 的同名 check 有多筆時，只看最後開始的那筆。GitHub Actions 回報的 `ci-gate / ci-gate` 和 GitHub Advanced Security 回報的 `CodeQL` 必須存在，而且是 success。
 5. PR 已經跟上目標分支的最新 commit。
-6. 沒有人擋下它：沒有人要求修改，也沒有未解決、而且由人（不是 Bot）開啟的 review 留言。每個 commit 都有有效簽章。
+6. 沒有未處理的 review：沒有人要求修改，也沒有未解決的 review 留言，不論由人或 Bot（例如 Copilot）開啟，也不論留言的那段內容之後是否改過。每個 commit 都有有效簽章。
 
 合併與不合併時：
 
@@ -53,7 +53,7 @@ PR 要能自己開、自己跟上：
 
 第 5 條（跟上目標分支）：檢查通過的內容，才會等於合併後的內容。檢查到合併之間目標分支仍可能前進，ci-gate ruleset 啟用後由 GitHub 擋下。
 
-第 6 條（沒有人擋下它）：這是人攔住某次更新的方法。Copilot 的留言不算，因為沒有人會逐一處理這種 PR 上的自動留言。簽章原本由 ruleset 要求，bypass 會一起略過，所以自己檢查；code scanning 由第 4 條的 `CodeQL` 涵蓋；code quality 和 secret scanning 不另外檢查，因為第 2 條只允許改 SHA。
+第 6 條（沒有未處理的 review）：這是人攔住某次更新的方法。Copilot 的留言也算，和 ruleset 對其他 PR 的要求一致；代價是有這種留言的 PR，要等人看過並標成已解決才會合併。簽章原本由 ruleset 要求，bypass 會一起略過，所以自己檢查；code scanning 由第 4 條的 `CodeQL` 涵蓋；code quality 和 secret scanning 不另外檢查，因為第 2 條只允許改 SHA。
 
 第 7 條（合併檢查過的 commit）：檢查和合併之間，分支可能又被推了新的 commit。
 
