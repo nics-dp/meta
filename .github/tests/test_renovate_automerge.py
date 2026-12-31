@@ -73,6 +73,11 @@ class RenovateAutomergeTests(unittest.TestCase):
             everywhere("platformAutomerge"), {"renovate-preset.json": {(): False}}
         )
         self.assertEqual(everywhere("ignoreTests"), {})
+        for name, config in CONFIGS.items():
+            for presets in settings(config, "extends").values():
+                self.assertFalse([p for p in presets if ":skipStatusChecks" in p], name)
+        # auto updates the branch when its base moves, so the checks ran on what is merged.
+        self.assertEqual(PRESET["rebaseWhen"], "auto")
         # Renovate's own status would count as a check on a PR that has no other.
         self.assertEqual(everywhere("internalChecksAsSuccess"), {})
 
