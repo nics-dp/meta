@@ -6,13 +6,16 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PRESET = json.loads((ROOT / "renovate-preset.json").read_text())
-CONFIGS = (
-    "renovate-preset.json",
-    "renovate-gomod-tidy.json",
-    "renovate.json",
-    "configs/renovate.json",
-)
+CONFIGS = {
+    name: json.loads((ROOT / name).read_text())
+    for name in (
+        "renovate-preset.json",
+        "renovate-gomod-tidy.json",
+        "renovate.json",
+        "configs/renovate.json",
+    )
+}
+PRESET = CONFIGS["renovate-preset.json"]
 
 
 def settings(node, key, path=()):
@@ -27,6 +30,11 @@ def settings(node, key, path=()):
         for index, value in enumerate(node):
             found |= settings(value, key, (*path, index))
     return found
+
+
+def everywhere(key):
+    """The places that set key in every config of this repository."""
+    return {n: found for n, c in CONFIGS.items() if (found := settings(c, key))}
 
 
 class RenovateAutomergeTests(unittest.TestCase):
@@ -54,15 +62,25 @@ class RenovateAutomergeTests(unittest.TestCase):
                 ("packageRules", PRESET["packageRules"].index(self.rule())): True,
             },
         )
+        for name, config in CONFIGS.items():
+            if config is not PRESET:
+                self.assertNotIn(True, settings(config, "automerge").values(), name)
+            for presets in settings(config, "extends").values():
+                self.assertFalse([p for p in presets if ":automerge" in p], name)
 
     def test_failing_checks_block_the_merge(self):
-        self.assertEqual(settings(PRESET, "platformAutomerge"), {(): False})
-        for name in CONFIGS:
-            config = json.loads((ROOT / name).read_text())
-            self.assertEqual(settings(config, "ignoreTests"), {}, name)
+        self.assertEqual(
+            everywhere("platformAutomerge"), {"renovate-preset.json": {(): False}}
+        )
+        self.assertEqual(everywhere("ignoreTests"), {})
+        # Renovate's own status would count as a check on a PR that has no other.
+        self.assertEqual(everywhere("internalChecksAsSuccess"), {})
 
     def test_merges_with_a_merge_commit(self):
-        self.assertEqual(settings(PRESET, "automergeStrategy"), {(): "merge-commit"})
+        self.assertEqual(
+            everywhere("automergeStrategy"),
+            {"renovate-preset.json": {(): "merge-commit"}},
+        )
 
 
 if __name__ == "__main__":
