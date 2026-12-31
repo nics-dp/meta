@@ -989,7 +989,9 @@ jobs:
             docker tag "$REF" "$NAMED"
             # Save a plain tar (no gzip): upload-artifact always wraps the file in
             # a .zip, so gzipping first would be redundant double-compression.
-            docker save "$NAMED" > "${OUT}/image-linux-${arch}.tar"
+            # --platform: with the containerd image store, save otherwise looks for
+            # the host's platform, which is not in the store for a foreign arch.
+            docker save --platform "$p" "$NAMED" >"${OUT}/image-linux-${arch}.tar"
             docker rmi "$NAMED" >/dev/null 2>&1 || true
           done
 

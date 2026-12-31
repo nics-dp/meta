@@ -6,6 +6,7 @@ exercise the shell the runner executes: image-release's "Validate
 dockerfile_path" and "Validate prebuilt_artifact_prefix", and go-release's
 "Validate artifact_prefix" and "Validate readme_path". The path cases need GNU
 `realpath -e` (as on the ubuntu runners) and are skipped without it.
+ImageTarballTest runs image-release's tarball export against a stand-in `docker`.
 ArtifactsCommentTest compiles artifacts-comment's PREBUILT and BINARY patterns
 as the workflow builds them and checks that they take the prefixes those steps
 accept and match only go-release's artifact shapes.
@@ -244,6 +245,50 @@ class ArtifactsCommentTest(unittest.TestCase):
         for name in ["report-binary-size", "cli_binary-linux-amd64.zip", "sbom"]:
             with self.subTest(name=name):
                 self.assertIsNone(self.binary.search(name))
+
+
+class ImageTarballTest(unittest.TestCase):
+    script = step_script(
+        "image-release.yml", "Export downloadable image tarballs (snapshot)"
+    )
+    # With the containerd image store, `docker save` without --platform fails for an
+    # image pulled for another platform than the host's.
+    docker = """#!/usr/bin/env bash
+platform=
+[[ "$2" == --platform ]] && platform=$3
+[[ "$2 $3" == "--quiet --platform" ]] && platform=$4
+case "$1" in
+  pull) echo "$platform" > "$PULLED" ;;
+  save)
+    pulled=$(<"$PULLED")
+    [[ "${platform:-linux/amd64}" == "$pulled" ]] || { echo "NotFound" >&2; exit 1; }
+    echo "$pulled" ;;
+esac
+"""
+
+    def test_every_platform_gets_its_own_tarball(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            docker = tmp / "bin" / "docker"
+            docker.parent.mkdir()
+            docker.write_text(self.docker)
+            docker.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=f"{docker.parent}:{os.environ['PATH']}",
+                PULLED=str(tmp / "pulled"),
+                REF="registry.test/image@sha256:0",
+                NAMED="registry.test/image:branch",
+                PLATFORMS="linux/amd64,linux/arm64",
+                OUT=str(tmp / "images"),
+            )
+            result = subprocess.run(
+                ["bash", "-c", self.script], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for arch in ("amd64", "arm64"):
+                saved = (tmp / "images" / f"image-linux-{arch}.tar").read_text()
+                self.assertEqual(saved, f"linux/{arch}\n")
 
 
 if __name__ == "__main__":
