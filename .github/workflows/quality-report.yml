@@ -120,6 +120,7 @@ jobs:
           def parse_mutation(text, check, c):
               for line in text.splitlines():
                   if m := re.match(r"== (.+) \(exit (\d+)\)$", line):
+                      c["unjudged"] += m[2] not in ("0", "3")
                       if m[2] == "2":
                           problems.append(f"{check}：`{m[1]}` 基準測試失敗，mutant 沒有執行")
                       elif m[2] not in ("0", "3"):
@@ -165,7 +166,7 @@ jobs:
               elif path:
                   name = job["name"]
               check = re.sub(r" \d+/\d+$", "", name)
-              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, skipped=0, broken=0))
+              c = checks.setdefault(check, dict(threshold="", over=0, mutated=False, survived=0, killed=0, uncovered=0, unjudged=0, skipped=0, broken=0))
               before = len(crap) + sum(map(len, survivors.values())) + len(problems)
               if text and text.startswith("### CRAP "):
                   parse_crap(text, check, c)
@@ -192,6 +193,8 @@ jobs:
                   parts = [f"{c['over']} 個函式超過 {c['threshold']}"]
               elif c["mutated"]:
                   parts = [f"存活 {c['survived']}", f"killed {c['killed']}", f"沒有測試走到 {c['uncovered']}"]
+                  if c["unjudged"]:
+                      parts.insert(0, f"⚠️ {c['unjudged']} 個檔案沒有結果")
                   if c["skipped"]:
                       parts.append(f"跳過 {c['skipped']} 個檔案")
               if c["broken"]:

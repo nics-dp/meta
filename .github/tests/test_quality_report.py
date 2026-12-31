@@ -219,6 +219,14 @@ class QualityReportTests(unittest.TestCase):
         self.assertEqual(body.count("STALE "), 2)
         self.assertNotIn("只有部分結果", body)
 
+    def test_chat_says_how_many_files_have_no_result(self):
+        self.upload("Node Mutation 0/2", mutation("== a.ts (exit 2)", "== b.ts (exit 2)"))
+        self.upload("Node Mutation 1/2", mutation("== c.ts (exit 1)", "== d.ts (exit 0)", "Total 5 0 0"))
+        findings, _ = self.build(("Node Mutation 0/2", "failure"), ("Node Mutation 1/2", "failure"))
+        self.assertEqual(findings, 3)
+        self.assertEqual((self.tmp / "quality-chat.txt").read_text(),
+                         "• Node Mutation：⚠️ 3 個檔案沒有結果、存活 0、killed 5、沒有測試走到 0")
+
     def test_skipped_files_are_listed_but_are_not_findings(self):
         self.upload("Go Mutation", mutation("== web/embed.go SKIPPED: package uses //go:embed", "Total 0 0 0 0"))
         findings, body = self.build(("Go Mutation", "success"))
